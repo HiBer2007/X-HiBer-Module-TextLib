@@ -1,0 +1,652 @@
+/**
+ * @file    test_textlib.cpp
+ * @brief   X-HiBer-Module-TextLib 主机单元测试（无硬件依赖）。
+ */
+#include "xh_textlib.hpp"
+
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+using namespace XH::TEXT::v1;
+
+namespace {
+
+int g_failures = 0;
+
+#define CHECK(cond)                                                            \
+  do {                                                                         \
+    if (!(cond)) {                                                             \
+      std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);              \
+      ++g_failures;                                                            \
+    }                                                                          \
+  } while (0)
+
+class FakeSink : public BitmapSink {
+ public:
+  FakeSink(uint16_t w, uint16_t h)
+      : width_(w),
+        height_(h),
+        row_bytes_((static_cast<uint32_t>(w) + 7u) / 8u),
+        primary_(h, std::vector<uint8_t>(row_bytes_, 0u)),
+        accent_(h, std::vector<uint8_t>(row_bytes_, 0u))
+  {
+  }
+
+  uint16_t Width() const override { return width_; }
+  uint16_t Height() const override { return height_; }
+
+  XH_Status BeginLayer(BitmapLayer layer) override
+  {
+    if (active_ >= 0) {
+      return XH_STATUS_BUSY;
+    }
+    active_ = static_cast<int8_t>(layer);
+    begin_count_[static_cast<uint8_t>(layer)]++;
+    if (fail_begin) {
+      active_ = -1;
+      return XH_STATUS_FAILED;
+    }
+    return XH_STATUS_OK;
+  }
+
+  XH_Status WriteRow(uint16_t y, const uint8_t *bits, uint32_t byte_count) override
+  {
+    if (active_ < 0) {
+      return XH_STATUS_STATE_ERR;
+    }
+    if ((y >= height_) || (bits == nullptr) || (byte_count != row_bytes_)) {
+      return XH_STATUS_ARG_ERR;
+    }
+    if (fail_row == y) {
+      fail_row = 0xFFFFu;
+      return XH_STATUS_NO_RESPONSE;
+    }
+    row_count_[static_cast<uint8_t>(active_)]++;
+    if (active_ == 0) {
+      std::memcpy(primary_[y].data(), bits, row_bytes_);
+    } else {
+      std::memcpy(accent_[y].data(), bits, row_bytes_);
+    }
+    return XH_STATUS_OK;
+  }
+
+  XH_Status EndLayer(BitmapLayer layer) override
+  {
+    if (active_ != static_cast<int8_t>(layer)) {
+      return XH_STATUS_STATE_ERR;
+    }
+    active_ = -1;
+    end_count_[static_cast<uint8_t>(layer)]++;
+    return XH_STATUS_OK;
+  }
+
+  XH_Status Commit(bool refresh) override
+  {
+    if (active_ >= 0) {
+      return XH_STATUS_STATE_ERR;
+    }
+    commit_count++;
+    last_refresh = refresh;
+    return fail_commit ? XH_STATUS_FAILED : XH_STATUS_OK;
+  }
+
+  bool Pixel(BitmapLayer layer, uint32_t x, uint32_t y) const
+  {
+    if ((x >= width_) || (y >= height_)) {
+      return false;
+    }
+    const std::vector<uint8_t> &buf = (layer == BitmapLayer::Primary) ? primary_[y] : accent_[y];
+    return (buf[x >> 3] & static_cast<uint8_t>(0x80u >> (x & 7u))) != 0u;
+  }
+
+  uint32_t CountBits(BitmapLayer layer) const
+  {
+    const auto &layers = (layer == BitmapLayer::Primary) ? primary_ : accent_;
+    uint32_t count = 0;
+    for (const auto &row : layers) {
+      for (uint8_t b : row) {
+        while (b != 0u) {
+          count += b & 1u;
+          b >>= 1;
+        }
+      }
+    }
+    return count;
+  }
+
+  uint32_t RowNonZero(BitmapLayer layer, uint32_t y) const
+  {
+    const auto &layers = (layer == BitmapLayer::Primary) ? primary_ : accent_;
+    return layers[y][0];
+  }
+
+  uint16_t width_;
+  uint16_t height_;
+  uint32_t row_bytes_;
+  std::vector<std::vector<uint8_t>> primary_;
+  std::vector<std::vector<uint8_t>> accent_;
+  int8_t active_ = -1;
+  uint16_t begin_count_[2] = {0, 0};
+  uint16_t end_count_[2] = {0, 0};
+  uint16_t row_count_[2] = {0, 0};
+  uint32_t commit_count = 0;
+  bool last_refresh = true;
+  bool fail_commit = false;
+  bool fail_begin = false;
+  uint16_t fail_row = 0xFFFFu;
+};
+
+uint32_t GlyphBit(const Glyph *g, uint32_t col, uint32_t row)
+{
+  return (g->rows[row] >> (15u - col)) & 1u;
+}
+
+void TestFont()
+{
+  Font f = Font::Builtin8x8(1u);
+  CHECK(f.Valid());
+  CHECK(f.CellWidth() == 8u && f.CellHeight() == 8u);
+  CHECK(f.GlyphCount() == 95u);
+  const Glyph *a = f.Find('A');
+  CHECK(a != nullptr && a->codepoint == 'A');
+  CHECK(a != nullptr && a->rows[0] == 0x3000u);
+  const Glyph *unknown = f.Find(0x4E2Du);
+  CHECK(unknown != nullptr && unknown->codepoint == '?');
+  Font f2 = Font::Builtin8x8(2u);
+  CHECK(f2.CellWidth() == 16u && f2.CellHeight() == 16u);
+  CHECK(Font().Valid() == false);
+  Font bad(nullptr, 0, 8, 8);
+  CHECK(!bad.Valid());
+  static const uint16_t rows[1] = {0x8000u};
+  static const Glyph one[1] = {{0x4E2Du, rows}};
+  Font custom(one, 1, 16, 16, 1);
+  CHECK(custom.Valid() && custom.CellWidth() == 16u);
+  CHECK(custom.Find(0x4E2D) == &one[0]);
+  CHECK(custom.Find('A') == nullptr);
+  CHECK(std::strlen(Terminal::Version()) > 0u);
+}
+
+void TestBegin()
+{
+  FakeSink sink(400, 300);
+  Terminal tty;
+  CHECK(tty.Begin(nullptr) == XH_STATUS_PTR_NULL);
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  CHECK(tty.Columns() == 50u && tty.Rows() == 37u);
+  CHECK(tty.CursorColumn() == 0u && tty.CursorRow() == 0u);
+  CHECK(tty.Sink() == &sink);
+  CHECK(tty.FontRef().CellWidth() == 8u);
+
+  FakeSink tiny(7, 7);
+  Terminal t1;
+  CHECK(t1.Begin(&tiny) == XH_STATUS_SIZE_ERR);
+
+  FakeSink wide(640, 300);
+  Terminal t2;
+  CHECK(t2.Begin(&wide) == XH_STATUS_OUT_OF_RANGE);
+
+  FakeSink tall(400, 300);
+  Terminal::Config cfg;
+  cfg.font = nullptr;
+  cfg.tab_width = 4u;
+  Terminal t3(cfg);
+  CHECK(t3.Begin(&tall) == XH_STATUS_OK);
+  CHECK(t3.CursorVisible() == false);
+  CHECK(t3.Foreground() == TextColor::Black);
+  CHECK(t3.Background() == TextColor::White);
+}
+
+void TestBasicRender()
+{
+  FakeSink sink(400, 300);
+  Terminal tty;
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  tty.out() << "A";
+  CHECK(tty.Dirty());
+  CHECK(tty.CodepointAt(0, 0) == 'A');
+  CHECK(tty.CursorColumn() == 1u && tty.CursorRow() == 0u);
+  CHECK(tty.Present(false) == XH_STATUS_OK);
+  CHECK(!tty.Dirty());
+  CHECK(sink.begin_count_[0] == 1u && sink.begin_count_[1] == 1u);
+  CHECK(sink.end_count_[0] == 1u && sink.end_count_[1] == 1u);
+  CHECK(sink.row_count_[0] == 300u && sink.row_count_[1] == 300u);
+  CHECK(sink.commit_count == 1u && sink.last_refresh == false);
+  const Font f = Font::Builtin8x8(1u);
+  const Glyph *a = f.Find('A');
+  for (uint32_t y = 0; y < 8u; ++y) {
+    for (uint32_t x = 0; x < 8u; ++x) {
+      CHECK(sink.Pixel(BitmapLayer::Primary, x, y) == (GlyphBit(a, x, y) != 0u));
+      CHECK(!sink.Pixel(BitmapLayer::Accent, x, y));
+    }
+  }
+  CHECK(sink.CountBits(BitmapLayer::Accent) == 0u);
+  uint32_t expected_primary = 0;
+  for (uint32_t r = 0; r < 8u; ++r) {
+    for (uint32_t c = 0; c < 8u; ++c) {
+      expected_primary += GlyphBit(a, c, r);
+    }
+  }
+  CHECK(sink.CountBits(BitmapLayer::Primary) == expected_primary);
+  CHECK(!sink.Pixel(BitmapLayer::Primary, 8u, 0u)); /* 第二格空 */
+
+  sink.Pixel(BitmapLayer::Primary, 0, 0);
+  CHECK(tty.Present(true) == XH_STATUS_OK);
+  CHECK(sink.last_refresh == true);
+
+  sink.fail_row = 5u;
+  CHECK(tty.Present(false) == XH_STATUS_NO_RESPONSE);
+  CHECK(sink.end_count_[0] == 3u); /* 失败时已尽力收尾 Primary 层 */
+  CHECK(sink.active_ == -1);
+}
+
+void TestColorsAndAttributes()
+{
+  FakeSink sink(400, 300);
+  Terminal tty;
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  tty.out() << "\x1b[31mR\x1b[0mB";
+  CHECK(tty.CodepointAt(0, 0) == 'R');
+  CHECK(tty.CellForeground(0, 0) == TextColor::Accent);
+  CHECK(tty.CellBackground(0, 0) == TextColor::White);
+  CHECK(tty.CellForeground(1, 0) == TextColor::Black);
+  CHECK(tty.Present(false) == XH_STATUS_OK);
+  const Font f = Font::Builtin8x8(1u);
+  const Glyph *r = f.Find('R');
+  const Glyph *b = f.Find('B');
+  for (uint32_t y = 0; y < 8u; ++y) {
+    for (uint32_t x = 0; x < 8u; ++x) {
+      const bool on_r = GlyphBit(r, x, y) != 0u;
+      CHECK(!sink.Pixel(BitmapLayer::Primary, x, y));
+      CHECK(sink.Pixel(BitmapLayer::Accent, x, y) == on_r);
+      const bool on_b = GlyphBit(b, x, y) != 0u;
+      CHECK(sink.Pixel(BitmapLayer::Primary, 8u + x, y) == on_b);
+      CHECK(!sink.Pixel(BitmapLayer::Accent, 8u + x, y));
+    }
+  }
+
+  /* 红色背景 + 空格 = 整个 8x8 单元 Accent 全 1、Primary 全 0 */
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  tty.out() << "\x1b[41m ";
+  CHECK(tty.CellBackground(0, 0) == TextColor::Accent);
+  CHECK(tty.Present(false) == XH_STATUS_OK);
+  for (uint32_t y = 0; y < 8u; ++y) {
+    for (uint32_t x = 0; x < 8u; ++x) {
+      CHECK(sink.Pixel(BitmapLayer::Accent, x, y));
+      CHECK(!sink.Pixel(BitmapLayer::Primary, x, y));
+    }
+  }
+
+  /* 反显空格：默认白字黑底反转为黑底？实际：fg=黑,bg=白 -> inverse 后前景=白 背景=黑 */
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  tty.out() << "\x1b[7m ";
+  CHECK(tty.CellForeground(0, 0) == TextColor::White);
+  CHECK(tty.CellBackground(0, 0) == TextColor::Black);
+  CHECK(tty.Present(false) == XH_STATUS_OK);
+  for (uint32_t y = 0; y < 8u; ++y) {
+    for (uint32_t x = 0; x < 8u; ++x) {
+      CHECK(sink.Pixel(BitmapLayer::Primary, x, y));
+      CHECK(!sink.Pixel(BitmapLayer::Accent, x, y));
+    }
+  }
+
+  /* 下划线空格：Primary 最后一行整行点亮，上一行不亮 */
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  tty.out() << "\x1b[4m ";
+  CHECK(tty.Present(false) == XH_STATUS_OK);
+  for (uint32_t x = 0; x < 8u; ++x) {
+    CHECK(sink.Pixel(BitmapLayer::Primary, x, 7u));
+    CHECK(!sink.Pixel(BitmapLayer::Primary, x, 6u));
+  }
+
+  /* 粗体：'!' 的亮列向右扩一列 */
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  tty.out() << "\x1b[1m!";
+  CHECK(tty.Present(false) == XH_STATUS_OK);
+  const Glyph *bang = f.Find('!');
+  for (uint32_t y = 0; y < 8u; ++y) {
+    for (uint32_t x = 0; x < 8u; ++x) {
+      bool expected = GlyphBit(bang, x, y) != 0u;
+      if (x > 0u) {
+        expected = expected || (GlyphBit(bang, x - 1u, y) != 0u);
+      }
+      CHECK(sink.Pixel(BitmapLayer::Primary, x, y) == expected);
+    }
+  }
+}
+
+void TestScrollAndControl()
+{
+  /* 32x16 → 4 列 x 2 行，便于测滚动 */
+  FakeSink sink(32, 16);
+  Terminal tty;
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  CHECK(tty.Columns() == 4u && tty.Rows() == 2u);
+  tty.out() << "abcd\r\nefgh";
+  CHECK(tty.CursorColumn() == 3u && tty.CursorRow() == 1u);
+  for (uint16_t c = 0; c < 4u; ++c) {
+    CHECK(tty.CodepointAt(c, 0) == static_cast<uint32_t>('a' + c));
+    CHECK(tty.CodepointAt(c, 1) == static_cast<uint32_t>('e' + c));
+  }
+  /* 在第 4 列继续写：延迟换行 → 滚屏 → 新字符写到最后一行 */
+  tty.out() << "i";
+  CHECK(tty.CursorColumn() == 1u && tty.CursorRow() == 1u);
+  CHECK(tty.CodepointAt(0, 0) == 'e' && tty.CodepointAt(3, 0) == 'h');
+  CHECK(tty.CodepointAt(0, 1) == 'i' && tty.CodepointAt(1, 1) == ' ');
+
+  /* CR/LF/BS/HT */
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  tty.out() << "AB\bC\tD";
+  CHECK(tty.CodepointAt(0, 0) == 'A');
+  CHECK(tty.CodepointAt(1, 0) == 'C');
+  CHECK(tty.CodepointAt(2, 0) == ' ');
+  CHECK(tty.CodepointAt(3, 0) == 'D');
+  CHECK(tty.CursorColumn() == 3u && tty.CursorRow() == 0u);
+  tty.out() << "\rZ";
+  CHECK(tty.CodepointAt(0, 0) == 'Z');
+  CHECK(tty.CodepointAt(1, 0) == 'C');
+
+  /* LF 不回车：列保持不变 */
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  tty.out() << "AB\nC";
+  CHECK(tty.CodepointAt(0, 0) == 'A' && tty.CodepointAt(1, 0) == 'B');
+  CHECK(tty.CodepointAt(0, 1) == ' ' && tty.CodepointAt(2, 1) == 'C');
+
+  /* reverse index：顶行向下滚 */
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  tty.out() << "abcd\x1bM";
+  CHECK(tty.CodepointAt(0, 0) == ' ');
+  CHECK(tty.CodepointAt(0, 1) == 'a' && tty.CodepointAt(3, 1) == 'd');
+
+  /* auto_wrap=false：末列覆盖写 */
+  Terminal::Config cfg;
+  cfg.auto_wrap = false;
+  Terminal nowrap(cfg);
+  CHECK(nowrap.Begin(&sink) == XH_STATUS_OK);
+  nowrap.out() << "abcdef";
+  CHECK(nowrap.CursorColumn() == 3u && nowrap.CursorRow() == 0u);
+  CHECK(nowrap.CodepointAt(0, 0) == 'a');
+  CHECK(nowrap.CodepointAt(2, 0) == 'c');
+  CHECK(nowrap.CodepointAt(3, 0) == 'f');
+}
+
+void TestCsiAndErase()
+{
+  FakeSink sink(32, 16);
+  Terminal tty;
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  tty.out() << "abcdefgh";
+  CHECK(tty.CodepointAt(0, 0) == 'a' && tty.CodepointAt(3, 0) == 'd');
+  CHECK(tty.CodepointAt(0, 1) == 'e' && tty.CodepointAt(3, 1) == 'h');
+  tty.out() << "\x1b[1;2HX";
+  CHECK(tty.CodepointAt(0, 0) == 'a' && tty.CodepointAt(1, 0) == 'X' &&
+        tty.CodepointAt(2, 0) == 'c' && tty.CodepointAt(3, 0) == 'd');
+  CHECK(tty.CursorColumn() == 2u && tty.CursorRow() == 0u);
+  tty.out() << "\x1b[K";
+  CHECK(tty.CodepointAt(1, 0) == 'X' && tty.CodepointAt(2, 0) == ' ' &&
+        tty.CodepointAt(3, 0) == ' ');
+  CHECK(tty.CursorColumn() == 2u);
+  tty.out() << "\x1b[1;4H\x1b[1K";
+  CHECK(tty.CodepointAt(0, 0) == ' ' && tty.CodepointAt(3, 0) == ' ');
+  CHECK(tty.CodepointAt(0, 1) == 'e'); /* 只擦当前行 */
+  tty.out() << "\x1b[2;2H\x1b[0K";
+  CHECK(tty.CodepointAt(0, 1) == 'e' && tty.CodepointAt(1, 1) == ' ' &&
+        tty.CodepointAt(3, 1) == ' ');
+
+  tty.out() << "\x1b[1;1H\x1b[2X";
+  CHECK(tty.CodepointAt(0, 0) == ' ' && tty.CodepointAt(1, 0) == ' ');
+  CHECK(tty.CodepointAt(0, 1) == 'e');
+
+  tty.out() << "\x1b[2;3HA";
+  CHECK(tty.CodepointAt(2, 1) == 'A');
+  tty.out() << "\x1b[2J";
+  CHECK(tty.CodepointAt(0, 0) == ' ' && tty.CodepointAt(2, 1) == ' ');
+  tty.out() << "Q\x1b[H";
+  CHECK(tty.CursorColumn() == 0u && tty.CursorRow() == 0u);
+  CHECK(tty.CodepointAt(0, 0) == ' ');
+  CHECK(tty.CodepointAt(3, 1) == 'Q'); /* 2J 不移动光标；Q 写在原光标处，H 仅定位 */
+  CHECK(tty.CodepointAt(2, 1) == ' ');
+
+  /* 方向键与行/列定位 */
+  tty.out() << "\x1b[2;3H\x1b[A\x1b[2C\x1b[1B\x1b[G\x1b[2d";
+  CHECK(tty.CursorRow() == 1u && tty.CursorColumn() == 0u);
+  tty.out() << "\x1b[3G";
+  CHECK(tty.CursorColumn() == 2u && tty.CursorRow() == 1u);
+  tty.out() << "\x1b[20C\x1b[20B";
+  CHECK(tty.CursorColumn() == 3u && tty.CursorRow() == 1u);
+
+  /* 保存/恢复（CSI s/u 与 ESC 7/8） */
+  tty.out() << "\x1b[2;2H\x1b[s\x1b[1;1H\x1b[u\x1b" "8X";
+  CHECK(tty.CursorColumn() == 2u && tty.CursorRow() == 1u);
+  CHECK(tty.CodepointAt(1, 1) == 'X');
+
+  /* J 模式 0/1 */
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  tty.out() << "abcdefgh\x1b[1;2H\x1b[0J";
+  CHECK(tty.CodepointAt(0, 0) == 'a' && tty.CodepointAt(1, 0) == ' ' &&
+        tty.CodepointAt(0, 1) == ' ' && tty.CodepointAt(3, 1) == ' ');
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  tty.out() << "abcdefgh\x1b[2;2H\x1b[1J";
+  CHECK(tty.CodepointAt(0, 0) == ' ' && tty.CodepointAt(3, 0) == ' ');
+  CHECK(tty.CodepointAt(0, 1) == ' ' && tty.CodepointAt(1, 1) == ' ' &&
+        tty.CodepointAt(2, 1) == 'g' && tty.CodepointAt(3, 1) == 'h');
+  CHECK(tty.CursorColumn() == 1u && tty.CursorRow() == 1u);
+
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  tty.out() << "\x1b[41m\x1b[2J";
+  CHECK(tty.CellBackground(0, 0) == TextColor::Accent);
+  tty.out() << "\x1b[0m\x1b[2J";
+  CHECK(tty.CellBackground(0, 0) == TextColor::White);
+}
+
+void TestSgrParser()
+{
+  FakeSink sink(64, 32); /* 8 列 x 4 行，避免提前滚屏 */
+  Terminal tty;
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  tty.out() << "\x1b[31mA";
+  CHECK(tty.CellForeground(0, 0) == TextColor::Accent);
+  CHECK(tty.CellBackground(0, 0) == TextColor::White);
+  tty.out() << "\x1b[1;4;7mB";
+  CHECK(tty.CellForeground(1, 0) == TextColor::White);
+  CHECK(tty.CellBackground(1, 0) == TextColor::Accent);
+  tty.out() << "\x1b[22;24;27;39;49mC";
+  CHECK(tty.CellForeground(2, 0) == TextColor::Black);
+  CHECK(tty.CellBackground(2, 0) == TextColor::White);
+  tty.out() << "\x1b[38;5;196mD";
+  CHECK(tty.CellForeground(3, 0) == TextColor::Accent);
+  tty.out() << "\x1b[38;2;255;255;255mE\x1b[48;5;196mF";
+  CHECK(tty.CursorColumn() == 6u && tty.CursorRow() == 0u);
+  CHECK(tty.CellForeground(4, 0) == TextColor::White);
+  CHECK(tty.CellBackground(5, 0) == TextColor::Accent);
+  tty.out() << "\x1b[0;33mG";
+  CHECK(tty.CellForeground(6, 0) == TextColor::Accent);
+  CHECK(tty.CellBackground(6, 0) == TextColor::White);
+  tty.out() << "\x1b[0;32mH";
+  CHECK(tty.CellForeground(7, 0) == TextColor::Black);
+  tty.out() << "\x1b[0;91;44mI";
+  CHECK(tty.Foreground() == TextColor::Accent);
+  CHECK(tty.Background() == TextColor::Black);
+  CHECK(tty.CodepointAt(0, 1) == 'I');
+  CHECK(tty.CellForeground(0, 1) == TextColor::Accent);
+  CHECK(tty.CellBackground(0, 1) == TextColor::Black);
+  tty.out() << "\x1b[mJ";
+  CHECK(tty.Foreground() == TextColor::Black);
+  CHECK(tty.Background() == TextColor::White);
+  tty.out() << "\x1b[?25h";
+  CHECK(tty.CursorVisible());
+  tty.out() << "\x1b[?25l";
+  CHECK(!tty.CursorVisible());
+  tty.out() << "\x1b[?1049hX";
+  CHECK(tty.CursorVisible() == false);
+  /* 未知 SGR 参数不应破坏后续字符 */
+  tty.out() << "\x1b[5;999mY";
+  CHECK(tty.CodepointAt(2, 1) == 'X');
+  CHECK(tty.CodepointAt(3, 1) == 'Y');
+}
+
+void TestUtf8AndEscapeStreams()
+{
+  FakeSink sink(32, 16);
+  Terminal tty;
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  /* OSC 标题（BEL 结束）与字符集选择应被静默丢弃 */
+  tty.out() << "\x1b]0;TITLE\x07Z\x1b(BQ\x1b>R";
+  CHECK(tty.CodepointAt(0, 0) == 'Z');
+  CHECK(tty.CodepointAt(1, 0) == 'Q');
+  CHECK(tty.CodepointAt(2, 0) == 'R');
+  CHECK(tty.CursorColumn() == 3u && tty.CursorRow() == 0u);
+
+  /* OSC 以 ST (ESC \) 结束；C1 8-bit 文本不产生可见字符 */
+  tty.out() << "\x1b]2;hello\x1b\\S";
+  CHECK(tty.CodepointAt(3, 0) == 'S');
+
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  tty.out() << "A\xC3\xA9\xE4\xB8\xAD";
+  CHECK(tty.CodepointAt(0, 0) == 'A');
+  CHECK(tty.CodepointAt(1, 0) == 0x00E9u);
+  CHECK(tty.CodepointAt(2, 0) == 0x4E2Du);
+  CHECK(tty.CursorColumn() == 3u);
+  /* 未提供 CJK 字形时以 '?' 回退渲染 */
+  CHECK(tty.Present(false) == XH_STATUS_OK);
+  const Font f = Font::Builtin8x8(1u);
+  const Glyph *q = f.Find('?');
+  for (uint32_t y = 0; y < 8u; ++y) {
+    for (uint32_t x = 0; x < 8u; ++x) {
+      CHECK(sink.Pixel(BitmapLayer::Primary, 16u + x, y) == (GlyphBit(q, x, y) != 0u));
+    }
+  }
+
+  /* 跨 Feed 的多字节 UTF-8 */
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  const uint8_t part1[] = {0xE4u, 0xB8u};
+  const uint8_t part2[] = {0xADu};
+  CHECK(tty.Feed(part1, 2u) == XH_STATUS_OK);
+  CHECK(tty.CursorColumn() == 0u);
+  CHECK(tty.Feed(part2, 1u) == XH_STATUS_OK);
+  CHECK(tty.CodepointAt(0, 0) == 0x4E2Du);
+  CHECK(tty.CursorColumn() == 1u);
+
+  /* 非法字节 / 截断序列 → U+FFFD */
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  const uint8_t bad[] = {0xFFu, 'A', 0xE4u, 0xB8u, 'B'};
+  CHECK(tty.Feed(bad, sizeof(bad)) == XH_STATUS_OK);
+  CHECK(tty.CodepointAt(0, 0) == 0xFFFDu);
+  CHECK(tty.CodepointAt(1, 0) == 'A');
+  CHECK(tty.CodepointAt(2, 0) == 0xFFFDu);
+  CHECK(tty.CodepointAt(3, 0) == 'B');
+  /* 溢出/代理项 / 过长编码 → U+FFFD，不进入栅格为非法码点 */
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  const uint8_t overlong[] = {0xC0u, 0xAFu, 0xE0u, 0x80u, 0xAFu, 0xEDu, 0xA0u, 0x80u, 0xF4u, 0x90u, 0x80u, 0x80u};
+  CHECK(tty.Feed(overlong, sizeof(overlong)) == XH_STATUS_OK);
+  for (uint16_t c = 0; c < 4u; ++c) {
+    CHECK(tty.CodepointAt(c, 0) == 0xFFFDu);
+  }
+
+  /* CSI 分片跨 Feed */
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  const uint8_t csi1[] = {0x1Bu, '[', '3'};
+  const uint8_t csi2[] = {'1', 'm', 'R'};
+  CHECK(tty.Feed(csi1, sizeof(csi1)) == XH_STATUS_OK);
+  CHECK(tty.CursorColumn() == 0u);
+  CHECK(tty.Feed(csi2, sizeof(csi2)) == XH_STATUS_OK);
+  CHECK(tty.CodepointAt(0, 0) == 'R');
+  CHECK(tty.CellForeground(0, 0) == TextColor::Accent);
+  CHECK(tty.Feed(nullptr, 1u) == XH_STATUS_PTR_NULL);
+  CHECK(tty.Feed(nullptr, 0u) == XH_STATUS_OK);
+}
+
+void TestCustomFontAndRenderErrors()
+{
+  static const uint16_t chinese_rows[16] = {
+      0x8000u, 0x8000u, 0xFFFFu, 0x8000u, 0x8000u, 0x8000u, 0x8000u, 0x8000u,
+      0x8000u, 0x8000u, 0x8000u, 0x8000u, 0x8000u, 0x8000u, 0x8000u, 0xFFFFu};
+  static const Glyph glyphs[1] = {{0x4E2Du, chinese_rows}};
+  const Font font(glyphs, 1, 16, 16, 1);
+  FakeSink sink(64, 32); /* 4 列 x 2 行 */
+  Terminal::Config cfg;
+  cfg.font = &font;
+  cfg.cursor_visible = true;
+  cfg.foreground = TextColor::Black;
+  cfg.background = TextColor::White;
+  Terminal tty(cfg);
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  CHECK(tty.Columns() == 4u && tty.Rows() == 2u);
+  CHECK(tty.CursorVisible());
+  tty.out() << "\xE4\xB8\xAD";
+  CHECK(tty.Present(false) == XH_STATUS_OK);
+  for (uint32_t y = 0; y < 16u; ++y) {
+    for (uint32_t x = 0; x < 16u; ++x) {
+      const bool expected = (GlyphBit(&glyphs[0], x, y) != 0u) ||
+                            (tty.CursorColumn() == 0u && false);
+      if (y == 15u && x < 16u) {
+        /* 可见光标在第一格底部下划线，整行仍为亮；其余行按字模 */
+        CHECK(sink.Pixel(BitmapLayer::Primary, x, y));
+      } else {
+        CHECK(sink.Pixel(BitmapLayer::Primary, x, y) == expected);
+      }
+    }
+  }
+  CHECK(sink.Pixel(BitmapLayer::Primary, 16u, 0u) == false);
+
+  sink.fail_begin = true;
+  CHECK(tty.Present(false) == XH_STATUS_FAILED);
+  sink.fail_begin = false;
+  sink.fail_commit = true;
+  CHECK(tty.Present(false) == XH_STATUS_FAILED);
+  CHECK(tty.Dirty()); /* 提交失败仍保持 dirty，便于重试 */
+  sink.fail_commit = false;
+  CHECK(tty.Present(false) == XH_STATUS_OK);
+}
+
+void TestTextStreamNumbers()
+{
+  FakeSink sink(256, 32); /* 32 列 x 4 行 */
+  Terminal tty;
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  tty.out() << 0 << ' ' << -42 << ' ' << 4294967295u;
+  const char expected1[] = "0 -42 4294967295";
+  for (uint16_t i = 0; i < static_cast<uint16_t>(sizeof(expected1) - 1u); ++i) {
+    CHECK(tty.CodepointAt(i, 0) == static_cast<uint32_t>(expected1[i]));
+  }
+  CHECK(!tty.out().Failed());
+  tty.ClearScreen();
+  tty.out() << (-9223372036854775807LL - 1);
+  const char expected2[] = "-9223372036854775808";
+  for (uint16_t i = 0; i < 20u; ++i) {
+    CHECK(tty.CodepointAt(i, 0) == static_cast<uint32_t>(expected2[i]));
+  }
+  tty.ClearScreen();
+  tty.out() << 18446744073709551615ULL << ' ' << 123L << ' ' << 456UL;
+  const char expected3[] = "18446744073709551615 123 456";
+  for (uint16_t i = 0; i < static_cast<uint16_t>(sizeof(expected3) - 1u); ++i) {
+    CHECK(tty.CodepointAt(i, 0) == static_cast<uint32_t>(expected3[i]));
+  }
+  Terminal unbound;
+  unbound.out() << "x";
+  CHECK(unbound.out().Failed());
+  unbound.out().ClearError();
+  CHECK(!unbound.out().Failed());
+}
+
+}  // namespace
+
+int main()
+{
+  TestFont();
+  TestBegin();
+  TestBasicRender();
+  TestColorsAndAttributes();
+  TestScrollAndControl();
+  TestCsiAndErase();
+  TestSgrParser();
+  TestUtf8AndEscapeStreams();
+  TestCustomFontAndRenderErrors();
+  TestTextStreamNumbers();
+  if (g_failures == 0) {
+    std::printf("test_textlib: ALL PASS\n");
+    return 0;
+  }
+  std::printf("test_textlib: %d FAILURE(S)\n", g_failures);
+  return 1;
+}
