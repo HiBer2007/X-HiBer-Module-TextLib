@@ -15,7 +15,7 @@
 # -----------------------------------------------------------------------------
 cmake_minimum_required(VERSION 3.20)
 
-project(X-HiBer-Module-TextLib VERSION 0.3.0 LANGUAGES CXX)
+project(X-HiBer-Module-TextLib VERSION 0.5.0 LANGUAGES CXX)
 
 set(XH_TEXTLIB_LIB_TYPE "OBJECT" CACHE STRING "X-HiBer-Module-TextLib library type: OBJECT or STATIC")
 set_property(CACHE XH_TEXTLIB_LIB_TYPE PROPERTY STRINGS OBJECT STATIC)
@@ -69,6 +69,47 @@ elseif(EXISTS "${XH_OS_ROOT}/Interface/include/xh_def.h")
     target_include_directories(xhiber_textlib PUBLIC "${XH_OS_ROOT}/Interface/include")
 endif()
 
+# -----------------------------------------------------------------------------
+# Native XH Mono fonts: one archive member per size + separate dispatcher.
+# Linking Font::BuiltinMono24() extracts only xh_font_mono24.cpp.obj from this
+# static archive; the generic Font::BuiltinMono(size) dispatcher references all
+# factories and therefore pulls all enabled sizes. This must stay STATIC even
+# when the core library is OBJECT, otherwise every font object would be forced
+# into the final link.
+# -----------------------------------------------------------------------------
+set(XH_TEXTLIB_FONT_SOURCES
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/fonts/xh_font_mono12.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/fonts/xh_font_mono16.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/fonts/xh_font_mono20.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/fonts/xh_font_mono24.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/fonts/xh_font_mono32.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/xh_font_mono_dispatch.cpp
+)
+add_library(xhiber_textlib_fonts STATIC ${XH_TEXTLIB_FONT_SOURCES})
+add_library(XH::textlib_fonts ALIAS xhiber_textlib_fonts)
+target_include_directories(xhiber_textlib_fonts PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+)
+target_compile_definitions(xhiber_textlib_fonts PUBLIC
+    XH_TEXTLIB_VERSION_STRING="${PROJECT_VERSION}"
+)
+set_target_properties(xhiber_textlib_fonts PROPERTIES
+    CXX_STANDARD 17
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+    POSITION_INDEPENDENT_CODE OFF
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(xhiber_textlib_fonts PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+if(TARGET xhiber_os)
+    target_link_libraries(xhiber_textlib_fonts PRIVATE xhiber_os)
+elseif(EXISTS "${XH_OS_ROOT}/Interface/include/xh_def.h")
+    target_include_directories(xhiber_textlib_fonts PRIVATE "${XH_OS_ROOT}/Interface/include")
+endif()
+target_link_libraries(xhiber_textlib PUBLIC xhiber_textlib_fonts)
+
 if(XH_TEXTLIB_BUILD_TESTS)
     if(CMAKE_CROSSCOMPILING)
         message(WARNING "X-HiBer-Module-TextLib: host tests skipped while cross-compiling")
@@ -93,4 +134,4 @@ if(XH_TEXTLIB_BUILD_TESTS)
     endif()
 endif()
 
-message(STATUS "X-HiBer-Module-TextLib: type=${XH_TEXTLIB_LIB_TYPE} std_stream=${XH_TEXTLIB_ENABLE_STD_STREAM}")
+message(STATUS "X-HiBer-Module-TextLib: type=${XH_TEXTLIB_LIB_TYPE} std_stream=${XH_TEXTLIB_ENABLE_STD_STREAM} fonts=selective-static")

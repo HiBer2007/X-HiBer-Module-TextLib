@@ -15,7 +15,6 @@ inline namespace v1 {
 namespace {
 
 #include "xh_font8x8.inc"
-#include "xh_font_mono.inc"
 
 constexpr uint32_t kCodepointMask = 0x1FFFFFu;
 constexpr uint32_t kFgShift = 21u;
@@ -66,6 +65,13 @@ Font::Font(const Glyph *glyphs, uint16_t glyph_count, uint8_t glyph_width,
   }
   cell_width_ = static_cast<uint8_t>(cellw);
   cell_height_ = static_cast<uint8_t>(ch);
+  sorted_ = true;
+  for (uint16_t i = 1u; i < glyph_count_; ++i) {
+    if (glyphs_[i - 1u].codepoint >= glyphs_[i].codepoint) {
+      sorted_ = false;
+      break;
+    }
+  }
 }
 
 Font Font::Builtin8x8(uint8_t scale)
@@ -74,27 +80,41 @@ Font Font::Builtin8x8(uint8_t scale)
               8u, 8u, scale);
 }
 
-Font Font::BuiltinMono(uint8_t pixel_size)
-{
-  switch (pixel_size) {
-    case 12u:
-      return Font(kMono12Glyphs, 95u, 6u, 12u, 1u, 9u, true);
-    case 16u:
-      return Font(kMono16Glyphs, 95u, 8u, 16u, 1u, 9u, true);
-    case 20u:
-      return Font(kMono20Glyphs, 95u, 10u, 20u, 1u, 12u, true);
-    case 24u:
-      return Font(kMono24Glyphs, 95u, 12u, 24u, 1u, 14u, true);
-    case 32u:
-      return Font(kMono32Glyphs, 95u, 16u, 32u, 1u, 17u, true);
-    default:
-      return Font();
-  }
-}
-
 const Glyph *Font::Find(uint32_t codepoint) const
 {
   if ((glyphs_ == nullptr) || (glyph_count_ == 0u)) {
+    return nullptr;
+  }
+  if (sorted_) {
+    uint16_t lo = 0u;
+    uint16_t hi = glyph_count_;
+    while (lo < hi) {
+      const uint16_t mid = static_cast<uint16_t>(lo + (hi - lo) / 2u);
+      if (glyphs_[mid].codepoint == codepoint) {
+        return &glyphs_[mid];
+      }
+      if (glyphs_[mid].codepoint < codepoint) {
+        lo = static_cast<uint16_t>(mid + 1u);
+      } else {
+        hi = mid;
+      }
+    }
+    if (codepoint == static_cast<uint32_t>('?')) {
+      return nullptr;
+    }
+    lo = 0u;
+    hi = glyph_count_;
+    while (lo < hi) {
+      const uint16_t mid = static_cast<uint16_t>(lo + (hi - lo) / 2u);
+      if (glyphs_[mid].codepoint == static_cast<uint32_t>('?')) {
+        return &glyphs_[mid];
+      }
+      if (glyphs_[mid].codepoint < static_cast<uint32_t>('?')) {
+        lo = static_cast<uint16_t>(mid + 1u);
+      } else {
+        hi = mid;
+      }
+    }
     return nullptr;
   }
   for (uint16_t i = 0; i < glyph_count_; ++i) {
@@ -325,6 +345,76 @@ void TerminalCore::ClearScreen()
   cursor_row_ = 0;
   wrap_pending_ = false;
   dirty_ = true;
+}
+
+XH_Status TerminalCore::SetForeground(TextColor color)
+{
+  if (static_cast<uint8_t>(color) > static_cast<uint8_t>(TextColor::Accent)) {
+    return XH_STATUS_ARG_ERR;
+  }
+  fg_ = color;
+  return XH_STATUS_OK;
+}
+
+XH_Status TerminalCore::SetBackground(TextColor color)
+{
+  if (static_cast<uint8_t>(color) > static_cast<uint8_t>(TextColor::Accent)) {
+    return XH_STATUS_ARG_ERR;
+  }
+  bg_ = color;
+  return XH_STATUS_OK;
+}
+
+XH_Status TerminalCore::SetOutputBackground(TextColor color)
+{
+  if (static_cast<uint8_t>(color) > static_cast<uint8_t>(TextColor::Accent)) {
+    return XH_STATUS_ARG_ERR;
+  }
+  default_bg_ = color;
+  bg_ = color;
+  const uint32_t bg_bits = static_cast<uint32_t>(ColorBits(color)) << kBgShift;
+  const uint32_t total = static_cast<uint32_t>(cols_) * rows_;
+  for (uint32_t i = 0; i < total && i < XH_TEXT_MAX_CELLS; ++i) {
+    cells_[i] = (cells_[i] & ~(0x3u << kBgShift)) | bg_bits;
+  }
+  dirty_ = true;
+  return XH_STATUS_OK;
+}
+
+XH_Status TerminalCore::HighlightRange(uint16_t col, uint16_t row, uint16_t count,
+                                       TextColor background)
+{
+  if (static_cast<uint8_t>(background) > static_cast<uint8_t>(TextColor::Accent)) {
+    return XH_STATUS_ARG_ERR;
+  }
+  if ((cols_ == 0u) || (rows_ == 0u) || (col >= cols_) || (row >= rows_)) {
+    return XH_STATUS_OUT_OF_RANGE;
+  }
+  if (count == 0u) {
+    return XH_STATUS_OK;
+  }
+  uint32_t remaining = static_cast<uint32_t>(cols_ - col);
+  if (count < remaining) {
+    remaining = count;
+  }
+  const uint32_t bg_bits = static_cast<uint32_t>(ColorBits(background)) << kBgShift;
+  const uint32_t base = static_cast<uint32_t>(row) * cols_ + col;
+  for (uint32_t i = 0; i < remaining; ++i) {
+    cells_[base + i] = (cells_[base + i] & ~(0x3u << kBgShift)) | bg_bits;
+  }
+  dirty_ = true;
+  return XH_STATUS_OK;
+}
+
+XH_Status TerminalCore::HighlightLine(uint16_t row, TextColor background)
+{
+  if ((cols_ == 0u) || (rows_ == 0u) || (row >= rows_)) {
+    if (static_cast<uint8_t>(background) > static_cast<uint8_t>(TextColor::Accent)) {
+      return XH_STATUS_ARG_ERR;
+    }
+    return XH_STATUS_OUT_OF_RANGE;
+  }
+  return HighlightRange(0u, row, cols_, background);
 }
 
 uint16_t TerminalCore::Param(uint16_t index, uint16_t fallback) const

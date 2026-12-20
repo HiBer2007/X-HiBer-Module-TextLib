@@ -292,6 +292,35 @@ void TestColorsAndAttributes()
     }
   }
 
+  /* 黑底白字：Primary 背景全墨，字形用 0 像素挖出白字；Accent 不参与。 */
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  tty << "\x1b[40;37mA";
+  CHECK(tty.CellForeground(0, 0) == TextColor::White);
+  CHECK(tty.CellBackground(0, 0) == TextColor::Black);
+  CHECK(tty.Present(false) == XH_STATUS_OK);
+  const Glyph *a_glyph = f.Find('A');
+  for (uint32_t y = 0; y < 8u; ++y) {
+    for (uint32_t x = 0; x < 8u; ++x) {
+      CHECK(sink.Pixel(BitmapLayer::Primary, x, y) ==
+            (GlyphBit(a_glyph, x, y) == 0u));
+      CHECK(!sink.Pixel(BitmapLayer::Accent, x, y));
+    }
+  }
+
+  /* 黑底红字：Primary 在红字处挖空，Accent 填红字；背景保持黑。 */
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  tty << "\x1b[40;31mR";
+  CHECK(tty.CellForeground(0, 0) == TextColor::Accent);
+  CHECK(tty.CellBackground(0, 0) == TextColor::Black);
+  CHECK(tty.Present(false) == XH_STATUS_OK);
+  for (uint32_t y = 0; y < 8u; ++y) {
+    for (uint32_t x = 0; x < 8u; ++x) {
+      const bool on_r = GlyphBit(r, x, y) != 0u;
+      CHECK(sink.Pixel(BitmapLayer::Primary, x, y) == !on_r);
+      CHECK(sink.Pixel(BitmapLayer::Accent, x, y) == on_r);
+    }
+  }
+
   /* 反显空格：默认白字黑底反转为黑底？实际：fg=黑,bg=白 -> inverse 后前景=白 背景=黑 */
   CHECK(tty.Begin(&sink) == XH_STATUS_OK);
   tty << "\x1b[7m ";
@@ -966,6 +995,201 @@ void TestNativeFonts()
   }
 }
 
+/* 白/黑/红三色前景与背景：整体画布切换、局部选区/整行高亮、白色文字与 SGR。 */
+void TestBackgroundHighlighting()
+{
+  FakeSink sink(128, 36); /* 16 列 x 4 行 */
+  Terminal tty;
+  const Font f = Font::Builtin8x8(1u);
+  const Glyph *gw = f.Find('W');
+  const Glyph *gr = f.Find('R');
+  const Glyph *gb = f.Find('B');
+  const Glyph *gh = f.Find('H');
+  const Glyph *gn = f.Find('N');
+  CHECK(tty.SetForeground(static_cast<TextColor>(9u)) == XH_STATUS_ARG_ERR);
+  CHECK(tty.SetBackground(static_cast<TextColor>(9u)) == XH_STATUS_ARG_ERR);
+  CHECK(tty.SetOutputBackground(static_cast<TextColor>(9u)) == XH_STATUS_ARG_ERR);
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+
+  /* 白色文字：默认白底下天然隐形，但颜色状态真实保存；切黑底后变为白字挖空。 */
+  CHECK(tty.SetForeground(TextColor::White) == XH_STATUS_OK);
+  tty << "WHITE";
+  for (uint32_t c = 0; c < 5u; ++c) {
+    CHECK(tty.CellForeground(c, 0) == TextColor::White);
+    CHECK(tty.CellBackground(c, 0) == TextColor::White);
+  }
+  CHECK(tty.Present(false) == XH_STATUS_OK);
+  CHECK(!sink.Pixel(BitmapLayer::Primary, 0u, 0u));
+  CHECK(!sink.Pixel(BitmapLayer::Accent, 0u, 0u));
+
+  /* 整个输出区域背景切换：黑底白字。 */
+  CHECK(tty.SetOutputBackground(TextColor::Black) == XH_STATUS_OK);
+  CHECK(tty.Background() == TextColor::Black);
+  for (uint32_t r = 0; r < 4u; ++r) {
+    for (uint32_t c = 0; c < 16u; ++c) {
+      CHECK(tty.CellBackground(c, r) == TextColor::Black);
+    }
+  }
+  CHECK(tty.CellForeground(0, 0) == TextColor::White);
+  CHECK(tty.Present(false) == XH_STATUS_OK);
+  for (uint32_t y = 0; y < 8u; ++y) {
+    for (uint32_t x = 0; x < 8u; ++x) {
+      CHECK(sink.Pixel(BitmapLayer::Primary, x, y) == (GlyphBit(gw, x, y) == 0u));
+      CHECK(!sink.Pixel(BitmapLayer::Accent, x, y));
+    }
+  }
+  CHECK(sink.Pixel(BitmapLayer::Primary, 120u, 0u)); /* 空白区域也是黑底 */
+
+  /* 整个输出区域背景切换：红底白字（Accent 层挖空白字，Primary 全无墨）。 */
+  CHECK(tty.SetOutputBackground(TextColor::Accent) == XH_STATUS_OK);
+  CHECK(tty.Background() == TextColor::Accent);
+  CHECK(tty.Present(false) == XH_STATUS_OK);
+  for (uint32_t y = 0; y < 8u; ++y) {
+    for (uint32_t x = 0; x < 8u; ++x) {
+      CHECK(!sink.Pixel(BitmapLayer::Primary, x, y));
+      CHECK(sink.Pixel(BitmapLayer::Accent, x, y) == (GlyphBit(gw, x, y) == 0u));
+    }
+  }
+  CHECK(sink.Pixel(BitmapLayer::Accent, 120u, 0u));
+
+  /* 切回白底：白底白字重新隐形，双层皆无墨，说明背景是真正重涂而非只改新单元。 */
+  CHECK(tty.SetOutputBackground(TextColor::White) == XH_STATUS_OK);
+  CHECK(tty.Present(false) == XH_STATUS_OK);
+  for (uint32_t y = 0; y < 8u; ++y) {
+    for (uint32_t x = 0; x < 8u; ++x) {
+      CHECK(!sink.Pixel(BitmapLayer::Primary, x, y));
+      CHECK(!sink.Pixel(BitmapLayer::Accent, x, y));
+    }
+  }
+
+  /* 写入时局部高亮：同一行内 "Hi " 白底、RED 红底白字、B 黑底白字、"!" 白底。 */
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  CHECK(tty.SetForeground(TextColor::White) == XH_STATUS_OK);
+  tty << "Hi ";
+  CHECK(tty.SetBackground(TextColor::Accent) == XH_STATUS_OK);
+  tty << "RED";
+  CHECK(tty.SetBackground(TextColor::Black) == XH_STATUS_OK);
+  tty << "B";
+  CHECK(tty.SetBackground(TextColor::White) == XH_STATUS_OK);
+  tty << "!";
+  for (uint32_t c = 0; c < 8u; ++c) {
+    CHECK(tty.CellForeground(c, 0) == TextColor::White);
+  }
+  for (uint32_t c = 0; c < 3u; ++c) {
+    CHECK(tty.CellBackground(c, 0) == TextColor::White);
+  }
+  for (uint32_t c = 3u; c < 6u; ++c) {
+    CHECK(tty.CellBackground(c, 0) == TextColor::Accent);
+  }
+  CHECK(tty.CellBackground(6, 0) == TextColor::Black);
+  CHECK(tty.CellBackground(7, 0) == TextColor::White);
+  CHECK(tty.Present(false) == XH_STATUS_OK);
+  for (uint32_t y = 0; y < 8u; ++y) {
+    for (uint32_t x = 0; x < 8u; ++x) {
+      CHECK(!sink.Pixel(BitmapLayer::Primary, x, y));
+      CHECK(!sink.Pixel(BitmapLayer::Accent, x, y));
+    }
+  }
+  /* 第4个单元 'R'：红底，白字在 Accent 层挖空。 */
+  for (uint32_t y = 0; y < 8u; ++y) {
+    for (uint32_t x = 24u; x < 32u; ++x) {
+      CHECK(!sink.Pixel(BitmapLayer::Primary, x, y));
+      CHECK(sink.Pixel(BitmapLayer::Accent, x, y) ==
+            (GlyphBit(gr, x - 24u, y) == 0u));
+    }
+  }
+  /* 第7个单元 'B'：黑底，白字在 Primary 层挖空。 */
+  for (uint32_t y = 0; y < 8u; ++y) {
+    for (uint32_t x = 48u; x < 56u; ++x) {
+      CHECK(sink.Pixel(BitmapLayer::Primary, x, y) ==
+            (GlyphBit(gb, x - 48u, y) == 0u));
+      CHECK(!sink.Pixel(BitmapLayer::Accent, x, y));
+    }
+  }
+
+  /* 已写文本的部分选区高亮：Hello [World] 只改第6~10列背景为红，文字仍黑。 */
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  tty << "Hello World";
+  CHECK(tty.HighlightRange(6u, 0u, 5u, TextColor::Accent) == XH_STATUS_OK);
+  CHECK(tty.HighlightRange(0u, 0u, 0u, TextColor::Accent) == XH_STATUS_OK);
+  CHECK(tty.HighlightRange(16u, 0u, 1u, TextColor::Accent) == XH_STATUS_OUT_OF_RANGE);
+  CHECK(tty.HighlightRange(0u, 4u, 1u, TextColor::Accent) == XH_STATUS_OUT_OF_RANGE);
+  CHECK(tty.HighlightRange(0u, 0u, 1u, static_cast<TextColor>(9u)) == XH_STATUS_ARG_ERR);
+  CHECK(tty.HighlightRange(0u, 1u, 1u, TextColor::Black) == XH_STATUS_OK);
+  /* 提交后新行的黑底回显到上一个空白行；清回白底便于独立验证第一行。 */
+  CHECK(tty.HighlightLine(1u, TextColor::White) == XH_STATUS_OK);
+  for (uint32_t c = 0; c < 16u; ++c) {
+    const TextColor expected = (c >= 6u && c <= 10u) ? TextColor::Accent : TextColor::White;
+    CHECK(tty.CellBackground(c, 0) == expected);
+  }
+  CHECK(tty.CellForeground(6, 0) == TextColor::Black);
+  CHECK(tty.Present(false) == XH_STATUS_OK);
+  /* 'H' 仍为普通黑字白底。 */
+  for (uint32_t y = 0; y < 8u; ++y) {
+    for (uint32_t x = 0; x < 8u; ++x) {
+      CHECK(sink.Pixel(BitmapLayer::Primary, x, y) == (GlyphBit(gh, x, y) != 0u));
+      CHECK(!sink.Pixel(BitmapLayer::Accent, x, y));
+    }
+  }
+  /* 第7个单元 'W'：红底黑字 -> Primary 字形，Accent 为字形补集。 */
+  for (uint32_t y = 0; y < 8u; ++y) {
+    for (uint32_t x = 48u; x < 56u; ++x) {
+      CHECK(sink.Pixel(BitmapLayer::Primary, x, y) == (GlyphBit(gw, x - 48u, y) != 0u));
+      CHECK(sink.Pixel(BitmapLayer::Accent, x, y) == (GlyphBit(gw, x - 48u, y) == 0u));
+    }
+  }
+
+  /* 已写文本整行高亮：一行为红底白字，未写字的列仍铺红底；另一行黑底。 */
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  CHECK(tty.SetForeground(TextColor::White) == XH_STATUS_OK);
+  tty << "L";
+  CHECK(tty.HighlightLine(0u, TextColor::Accent) == XH_STATUS_OK);
+  CHECK(tty.HighlightLine(1u, TextColor::Black) == XH_STATUS_OK);
+  CHECK(tty.HighlightLine(4u, TextColor::Accent) == XH_STATUS_OUT_OF_RANGE);
+  CHECK(tty.HighlightLine(0u, static_cast<TextColor>(9u)) == XH_STATUS_ARG_ERR);
+  for (uint32_t c = 0; c < 16u; ++c) {
+    CHECK(tty.CellBackground(c, 0) == TextColor::Accent);
+    CHECK(tty.CellBackground(c, 1) == TextColor::Black);
+  }
+  CHECK(tty.Present(false) == XH_STATUS_OK);
+  for (uint32_t y = 0; y < 8u; ++y) {
+    for (uint32_t x = 0; x < 32u; ++x) {
+      const Glyph *gl = f.Find('L');
+      const uint32_t local_x = x % 8u;
+      const bool glyph_on = (x < 8u) && (GlyphBit(gl, local_x, y) != 0u);
+      CHECK(!sink.Pixel(BitmapLayer::Primary, x, y));
+      CHECK(sink.Pixel(BitmapLayer::Accent, x, y) == !glyph_on);
+    }
+  }
+  for (uint32_t ry = 0; ry < 8u; ++ry) {
+    const uint32_t y = 9u + ry; /* 第二行字形带（行距 9px） */
+    for (uint32_t x = 8u; x < 128u; x += 7u) {
+      CHECK(sink.Pixel(BitmapLayer::Primary, x, y));
+      CHECK(!sink.Pixel(BitmapLayer::Accent, x, y));
+    }
+  }
+
+  /* 等价 ANSI：白字红底仅对选中字符生效，49/39 恢复默认黑白。 */
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  tty << "\x1b[37;41mH\x1b[49;39mN";
+  CHECK(tty.CellForeground(0, 0) == TextColor::White);
+  CHECK(tty.CellBackground(0, 0) == TextColor::Accent);
+  CHECK(tty.CellForeground(1, 0) == TextColor::Black);
+  CHECK(tty.CellBackground(1, 0) == TextColor::White);
+  CHECK(tty.Present(false) == XH_STATUS_OK);
+  for (uint32_t y = 0; y < 8u; ++y) {
+    for (uint32_t x = 0; x < 8u; ++x) {
+      CHECK(!sink.Pixel(BitmapLayer::Primary, x, y));
+      CHECK(sink.Pixel(BitmapLayer::Accent, x, y) == (GlyphBit(gh, x, y) == 0u));
+    }
+    for (uint32_t x = 8u; x < 16u; ++x) {
+      CHECK(sink.Pixel(BitmapLayer::Primary, x, y) ==
+            (GlyphBit(gn, x - 8u, y) != 0u));
+      CHECK(!sink.Pixel(BitmapLayer::Accent, x, y));
+    }
+  }
+}
+
 }  // namespace
 
 int main()
@@ -982,6 +1206,7 @@ int main()
   TestTextStreamNumbers();
   TestSizesAndStyles();
   TestNativeFonts();
+  TestBackgroundHighlighting();
   if (g_failures == 0) {
     std::printf("test_textlib: ALL PASS\n");
     return 0;

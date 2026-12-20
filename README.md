@@ -119,7 +119,7 @@ static Terminal cjk(cfg);   // 400×300 / 16×16 -> 25×18 格
 `Font` 支持字形宽高 1..16 像素、整数缩放 1..4；`cell_width = glyph_width*scale`；
 行距 `row_pitch = glyph_height*scale + Config::line_gap`（默认 `line_gap=1`）。  
 **字号**：`Font::Builtin8x8(scale)` 保留经典 8×8 像素字模的整数放大（1..4），适合小字/复古像素风；
-大字号应使用 `Font::BuiltinMono(pixel_size)`，内置 **12 / 16 / 20 / 24 / 32px** 五档原生分辨率字模
+大字号应使用分字号工厂 `Font::BuiltinMono12/16/20/24/32()`，内置 **12 / 16 / 20 / 24 / 32px** 五档原生分辨率字模
 （XH Mono，由 OFL Terminus Font 的 ASCII 子集派生）。每个字号独立设计，不是把小点阵等比放大，
 因此大字号笔画清晰、无块状割裂。源字模宽度为 6/8/10/12/16px；为容纳最小笔画补偿并留出至少 1px 字间呼吸量，水平步进为 **9/9/12/14/17px**（仍然紧凑，匹配当前粗细）。粗体/斜体超出本格的少量墨迹在渲染第二遍叠加到下一格，不截断笔画。
 `TerminalCore::SetFont(font)` 可在运行期切换字体并重算栅格（若已 `Begin` 会清屏），不增加对象内存。
@@ -130,9 +130,54 @@ static Terminal cjk(cfg);   // 400×300 / 16×16 -> 25×18 格
 ```cpp
 const Font f1 = Font::Builtin8x8();   // 8×8，默认 50×33 格（line_gap=1px）
 const Font f2 = Font::Builtin8x8(2);  // 16×16，25×18 格
+const Font f24 = Font::BuiltinMono24(); // 只引用 24px 静态库成员
+// const Font any = Font::BuiltinMono(px); // 兼容分派器，会引用并链接全部五档字库
 ```
 
 未知码点例如未注册的中文 `U+4E2D` 会按 `?` 渲染，但仍保留原码点在栅格中，便于后续换字库或调试。
+
+### 字库按需链接与字符子集
+
+- **只链接用到的字号**：五档字库各自是独立的 `.cpp`→静态库成员 `libxhiber_textlib_fonts.a(xh_font_monoNN.cpp.obj)`。
+  `Font::BuiltinMono24()` 只引用 24px 成员；未引用的 12/16/20/32px 不会被链接器抽取。即使核心库为 `OBJECT`，
+  字库也单独保持 `STATIC`。通用 `Font::BuiltinMono(px)` 在独立分派成员中，只有调用它才会把五档全部拉入。
+  本工程五档全样式巡览构建（关闭中文页）为 **64,876 B（98.99%）**；只保留拉丁24px演示的 51 个字符时为
+  **43,420 B（66.25%）**；再加入自动裁剪的中文16px页（40 字形）后最终为 **45,836 B（69.94%）**。
+  `arm-none-eabi-nm` 中只有 `MakeDemoFont24Subset()` 与 `MakeZhDemoFont()`、没有任何 `BuiltinMono` 符号。
+  需要五档巡览时定义 `XH_EPD_SHOWCASE_ALL_FONTS=1`。
+- **字符级裁剪（C++17 构建/链接阶段工具 `tools/xhfontpack.cpp`）**：无 Python 依赖，单个 C++17 源文件即可编译成
+  主机工具。`make` 模式扫描应用 C++ 字符串字面量（跳过注释/转义），从 Unicode 点阵包只抽取实际出现的 UTF-8 字符，
+  生成独立 C++ 字库工厂；未用字符不会进入生成源码，也不会进入 Flash。工具自动包含空格 U+0020（否则空白格会回退成 `?`）
+  与 `?` 回退字形。适合固定菜单/标题/标签；运行期任意动态中文需要链接更大字符集或外部字库存储。
+
+仓库自带 `fonts/xh_zh_common16.xhzp`（130,264 字节二进制包，不直接链接进 MCU）：包含
+《通用规范汉字表》一级表 **3500 个常用规范汉字** + 常用全角标点 + 95 个可打印 ASCII 的全宽16×16 点阵，共 **3618 字形**；
+16×16 等宽、advance=16、每字形32B，派生字库记 **XH Han**。原始点阵来自 GNU Unifont 16.0.04（SIL OFL 1.1 / GPLv2+字体嵌入例外，
+全文见 `fonts/OFL-Unifont-1.1.txt`、`fonts/LICENSE-Unifont.txt`）。需要更多汉字时可用 C++ 工具重建 pack：
+
+```bash
+# 编译主机工具（C++17，无外部库；Windows MinGW 加 -static -static-libgcc -static-libstdc++）
+g++ -std=c++17 -O2 tools/xhfontpack.cpp -o xhfontpack
+
+# 由 Unifont .hex 重建含常用字+ASCII的 pack（仓库已附带生成结果，普通构建无需执行）
+./xhfontpack build --hex unifont-16.0.04.hex --charset fonts/zh_common_charset.txt \
+  --include-ascii --out fonts/xh_zh_common16.xhzp
+
+# CMake 在构建/链接前自动执行：扫描源码字符串，只生成用到的40个字形（含空格与?）
+./xhfontpack make --pack fonts/xh_zh_common16.xhzp --scan App/app_epd_demo.cpp \
+  --out build/generated/xh_zh_demo_font.cpp --function MakeZhDemoFont
+./xhfontpack info --pack fonts/xh_zh_common16.xhzp
+```
+
+- 生成源码声明 `namespace XH::TEXT::v1 { Font MakeZhDemoFont(); }`，把它加入工程后调用即可；
+  `Font` 对象由调用方持有生命周期。`--chars-file file.txt` 可追加额外字符（UTF-8 文本，适合屏幕文案不在 C++ 字符串里的情况）。
+- `Font::Find` 对按码点升序排列的字形表自动二分查找（生成表保证有序），对任意自定义无序 Glyph 表仍退回线性查表。
+- 本工程默认在 CMake 用 `XH_FONTPACK_HOST_CXX` 指定的主机编译器构建静态工具，custom command 直接依赖
+  `App/app_epd_demo.cpp` 与 pack；最终 ELF 里只有 `MakeDemoFont24Subset()`（拉丁24px，51字符的预生成 C++ 源码）
+  与 `MakeZhDemoFont()`（中文16px，自动裁剪40字形），没有任何完整字库符号。
+- 实测最终固件（拉丁24px51字符 + 中文16px40字符两页，含字形表排序检测与二分查找）：**46,124 B / 64 KB（70.38%）**；
+  若把中文页去掉则为此前拉丁单页 **43,420 B（66.25%）**；五档拉丁全链接（关闭中文页）为 **64,876 B（98.99%）**。
+  仓库内 `src/fonts/OFL-Terminus.txt` 与 `fonts/OFL-Unifont-1.1.txt` / `LICENSE-Unifont.txt` 保留字体版权与许可。
 
 ## `LightTerminal`（别名 `Terminal`）/ `TerminalCore` API
 
@@ -145,6 +190,11 @@ const Font f2 = Font::Builtin8x8(2);  // 16×16，25×18 格
 | `Present(refresh=true)` | 按 Primary、Accent 两层顺序流式渲染并 `Commit(refresh)`；失败保持 `Dirty()` |
 | `Reset()` | RIS：清屏回原点、恢复默认色/属性、重置 UTF-8 与转义解析状态 |
 | `ClearScreen()` | 以当前背景色清屏并回原点 |
+| `SetForeground(color)` | 设置后续写入前景色：黑 / 白 / Accent（红）；不改已写单元 |
+| `SetBackground(color)` | 设置后续写入背景色（局部/整行高亮画笔），可与前景色独立组合；不改已写单元 |
+| `SetOutputBackground(color)` | 切换整个输出区域背景为白/黑/红：重涂全部单元背景（含空白）、设为默认/当前背景，保留字形与前景/样式 |
+| `HighlightRange(col,row,count,bg)` | 对已有文本的 `[col,col+count)` 部分选区改背景色；列越界自动截断，`count=0` 无操作 |
+| `HighlightLine(row,bg)` | 对已有文本整行全部列改背景色；行越界返回 `OUT_OF_RANGE` |
 | `Columns()/Rows()/CursorColumn()/CursorRow()` | 栅格/光标查询（0 基） |
 | `Foreground()/Background()/CursorVisible()/Dirty()/ClearDirty()` | 当前属性与脏标志 |
 | `CodepointAt/CellForeground/CellBackground` | 只读栅格查询（调试/测试） |
@@ -186,6 +236,38 @@ const Font f2 = Font::Builtin8x8(2);  // 16×16，25×18 格
 
 256 色/RGB 只近似到三色；这是三色面板的固有限制，不承诺真彩色。
 
+### 白字、整区背景与局部高亮
+
+三色屏每像素只有两类粒子位（Primary=黑，Accent=红/黄，白=双 0）；白字并非“加白墨”，而是在黑/红背景上把字形像素的两层都清零。显式 API 与 ANSI 都可完成：
+
+```cpp
+using namespace XH::TEXT::v1;
+// 整个输出区域切成黑底；已有字形/前景保留，新写入的画笔为白字
+tty.SetOutputBackground(TextColor::Black);
+tty.SetForeground(TextColor::White);
+tty << "WHITE ON BLACK\r\n";
+
+// 写入选区：同一行前段黑底白字，中段红底白字，后段恢复黑底白字
+tty << "Normal ";
+tty.SetBackground(TextColor::Accent);
+tty << "RED BG";                    // 红底白字（也可用 "\x1b[37;41m" ... "\x1b[49m"）
+tty.SetBackground(TextColor::Black);
+tty << " back";
+
+// 已写文本高亮：只改背景，字形/前景/粗斜体/下划线/删除线原样保留
+tty.HighlightRange(6, 1, 5, TextColor::Accent); // 第2行第7~11列部分选区红底
+tty.HighlightLine(2, TextColor::Accent);        // 整行红底
+
+// 切回白底黑字；或 SetOutputBackground(TextColor::Accent) 整区红底
+tty.SetOutputBackground(TextColor::White);
+tty.SetForeground(TextColor::Black);
+```
+
+- 白色文字选择：`SetForeground(TextColor::White)`；ANSI `\x1b[37m` 或亮白 `\x1b[97m`。白底白字不可见属于正常颜色结果。
+- 背景高亮画在当前前景的后面：黑字红底 → Primary 字形 + Accent 补集背景；白字红底/黑底 → 相应层在字形处挖空；红字黑底 → Accent 字形 + Primary 黑底。
+- `SetBackground(color)` 只影响之后写入的单元，适合“选定文本”写入时局部高亮；`HighlightRange/HighlightLine` 修改已经写好的单元；`SetOutputBackground(color)` 重涂整个画布背景（包括未写字的空白和行间 gap），并把该色设为当前/默认背景，后续滚动/清屏保持一致。
+- `\x1b[0m` 会恢复 `Config` 的默认前景/背景；黑底页面只关闭样式时请用 `22/23/24/29/39/49`，不要整段 `0m`，或直接用上面显式 API。
+
 ## 受限与注意
 
 - 所有字形按固定宽度单元处理，不实现全角双宽、组合字符、双向文字、字距调整。
@@ -195,23 +277,29 @@ const Font f2 = Font::Builtin8x8(2);  // 16×16，25×18 格
 
 ## 测试
 
-`tests/test_textlib.cpp` 使用假 `BitmapSink` 覆盖：内置 8×8 与 12/16/20/24/32px 原生字库/自定义字形与回退、`Begin` 尺寸上限、`Present` 两遍层顺序与错误收尾、颜色/背景/反显/粗体/斜体/下划线/删除线像素与行间 gap、各字号栅格重算、CR/LF/BS/TAB、自动换行与延迟换行、滚屏/反向滚屏、`CSI J/K/X/H/A/B/C/D/E/F/G/d/s/u`、SGR 基本与 256/RGB、OSC/字符集忽略、UTF-8 合法/分片/非法/过代理/过长、光标显隐、`TextStream` 十进制整数与失败状态，以及 `LightTerminal` 对象自身直接 `<<`/`Write`/`Put`/`Failed`/`ClearError`。
+`tests/test_textlib.cpp` 使用假 `BitmapSink` 覆盖：内置 8×8 与 12/16/20/24/32px 原生字库/自定义字形与回退、`Begin` 尺寸上限、`Present` 两遍层顺序与错误收尾、颜色/背景/反显/粗体/斜体/下划线/删除线像素与行间 gap、各字号栅格重算、白字/黑底红底/整区背景切换、局部选区与整行高亮、`SetForeground/SetBackground/SetOutputBackground/HighlightRange/HighlightLine` 的错误与像素验证、CR/LF/BS/TAB、自动换行与延迟换行、滚屏/反向滚屏、`CSI J/K/X/H/A/B/C/D/E/F/G/d/s/u`、SGR 基本与 256/RGB、OSC/字符集忽略、UTF-8 合法/分片/非法/过代理/过长、光标显隐、`TextStream` 十进制整数与失败状态，以及 `LightTerminal` 对象自身直接 `<<`/`Write`/`Put`/`Failed`/`ClearError`。
 
 `tests/test_textlib_std.cpp` 仅在开启 `XH_TEXTLIB_ENABLE_STD_STREAM` 时构建，验证 `StdTerminal` 是真实 `std::ostream`、对象自身可 `<<` 且可绑定 `std::ostream&`、支持 `std::hex`/`std::setw`/`std::flush` 等标准操纵符、颜色/UTF-8/`Present` 渲染，以及 `badbit`/`Failed`/`ClearError` 语义；终端内容只进入栅格与 `BitmapSink`，不写 stdout。
 
 ```bash
-# 默认轻量后端（只链接 xh_textlib.cpp，不引入 std 后端源/iostream 符号）
+# 默认轻量后端（核心 + 五档字库源码；CMake 静态库可按需抽取，这里直接全编译跑全套测试）
 g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror ^
   -I../X-HiBer-OS/Interface/include -Iinclude ^
-  -DXH_TEXTLIB_VERSION_STRING=\"0.3.0\" ^
-  src/xh_textlib.cpp tests/test_textlib.cpp -o test_textlib.exe
+  -DXH_TEXTLIB_VERSION_STRING=\"0.5.0\" ^
+  src/xh_textlib.cpp src/xh_font_mono_dispatch.cpp ^
+  src/fonts/xh_font_mono12.cpp src/fonts/xh_font_mono16.cpp ^
+  src/fonts/xh_font_mono20.cpp src/fonts/xh_font_mono24.cpp ^
+  src/fonts/xh_font_mono32.cpp tests/test_textlib.cpp -o test_textlib.exe
 ./test_textlib.exe   # test_textlib: ALL PASS
 
 # 可选真实 std::ostream 后端
 g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror ^
   -I../X-HiBer-OS/Interface/include -Iinclude ^
-  -DXH_TEXTLIB_VERSION_STRING=\"0.3.0\" -DXH_TEXTLIB_ENABLE_STD_STREAM=1 ^
-  src/xh_textlib.cpp src/xh_textlib_std.cpp tests/test_textlib_std.cpp -o test_textlib_std.exe
+  -DXH_TEXTLIB_VERSION_STRING=\"0.5.0\" -DXH_TEXTLIB_ENABLE_STD_STREAM=1 ^
+  src/xh_textlib.cpp src/xh_textlib_std.cpp src/xh_font_mono_dispatch.cpp ^
+  src/fonts/xh_font_mono12.cpp src/fonts/xh_font_mono16.cpp ^
+  src/fonts/xh_font_mono20.cpp src/fonts/xh_font_mono24.cpp ^
+  src/fonts/xh_font_mono32.cpp tests/test_textlib_std.cpp -o test_textlib_std.exe
 ./test_textlib_std.exe   # test_textlib_std: ALL PASS
 ```
 

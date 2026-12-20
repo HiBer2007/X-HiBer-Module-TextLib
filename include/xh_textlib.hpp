@@ -36,7 +36,7 @@
 #include <cstdint>
 
 #ifndef XH_TEXTLIB_VERSION_STRING
-#define XH_TEXTLIB_VERSION_STRING "0.3.0"
+#define XH_TEXTLIB_VERSION_STRING "0.5.0"
 #endif
 #ifndef XH_TEXT_MAX_CELLS
 #define XH_TEXT_MAX_CELLS 1850u
@@ -79,9 +79,21 @@ class Font {
   /** @brief 内置 8x8 ASCII（0x20..0x7E，公有领域 font8x8_basic）。 */
   static Font Builtin8x8(uint8_t scale = 1);
   /**
-   * @brief 原生分辨率等宽点阵 ASCII：12/16/20/24/32 px（非小字放大）。
-   *        由 Terminus Font 4.49.1 Normal 的 ASCII 子集转换并加右侧留白，
-   *        派生字形按 OFL 改名为 XH Mono；其他字号返回无效 Font。
+   * @brief 原生分辨率等宽点阵 ASCII 分字号工厂（推荐直接调用以节省 Flash）。
+   *
+   * 每个 BuiltinMonoNN() 位于独立静态库成员，只链接被引用到的字号：
+   * 例如仅调用 BuiltinMono24() 不会带入 12/16/20/32px 数据。
+   * 数据来自 Terminus Font 4.49.1 Normal ASCII 子集，派生字形按 OFL 改名 XH Mono。
+   */
+  static Font BuiltinMono12();
+  static Font BuiltinMono16();
+  static Font BuiltinMono20();
+  static Font BuiltinMono24();
+  static Font BuiltinMono32();
+  /**
+   * @brief 按像素高度 12/16/20/24/32 动态选择字号的兼容分派器。
+   *        它会引用全部五档工厂，因此会链接全部原生字库（不是省 Flash 的路径）；
+   *        固定字号请用 BuiltinMonoNN()，其它高度返回无效 Font。
    */
   static Font BuiltinMono(uint8_t pixel_size);
 
@@ -105,6 +117,7 @@ class Font {
   uint8_t cell_width_ = 0;
   uint8_t cell_height_ = 0;
   bool native_mono_ = false;
+  bool sorted_ = false;
 };
 
 /**
@@ -202,6 +215,18 @@ class TerminalCore {
   void Reset();
   /** @brief 清屏并回原点（使用当前背景色填充）。 */
   void ClearScreen();
+  /** @brief 设置后续写入的前景色（黑/白/红-Accent）；不改已写单元。 */
+  XH_Status SetForeground(TextColor color);
+  /** @brief 设置后续写入的背景色（局部高亮/整行高亮的画笔）；不改已写单元。 */
+  XH_Status SetBackground(TextColor color);
+  /** @brief 切换整个输出区域背景（白/黑/红）：重涂全部单元背景并设为默认/当前背景，
+   *         保留现有字形、前景与样式。黑/红底白字请同时 SetForeground(White)。 */
+  XH_Status SetOutputBackground(TextColor color);
+  /** @brief 把已有文本的 [col, col+count) 单元背景改成指定颜色（部分选中高亮）。 */
+  XH_Status HighlightRange(uint16_t col, uint16_t row, uint16_t count,
+                           TextColor background);
+  /** @brief 把已有文本的整行（全部列）背景改成指定颜色。 */
+  XH_Status HighlightLine(uint16_t row, TextColor background);
 
   uint16_t Columns() const { return cols_; }
   uint16_t Rows() const { return rows_; }
