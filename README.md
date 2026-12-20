@@ -8,7 +8,7 @@
 
 - F103C8T6 只有 64KB Flash。实测加入 libstdc++ `std::ostream` 会拉入 `ostream-inst`/`wlocale`/`num_put<wchar_t>` 等，链接体积膨胀到约 191KB，超出 64KB。因此默认构建只包含轻量后端 **`LightTerminal`**：对象自身直接支持 `tty << "text" << 123`（由 `TextStream` 提供 `const char*`、`char`、各宽度十进制整数、`Write`/`Put`、`Failed`/`ClearError`），完全不依赖 `<iostream>` 和 libstdc++ iostream。`Terminal` 是 `LightTerminal` 的兼容别名。
 - 需要标准流生态（`std::ostream&`、`std::hex`/`std::setw`/`std::flush` 等操纵符）且 Flash 充足的目标/主机，可包含可选头 `include/xh_textlib_std.hpp` 并使用 **`StdTerminal`**：它真实继承 `std::ostream`，内部无缓冲 `StdStreamBuf` 的 `overflow/xsputn` 直接调用 `TerminalCore::Feed()`，不写 stdout。该后端只在开启 CMake 选项 `XH_TEXTLIB_ENABLE_STD_STREAM=ON` 时编译链接，默认 `OFF`；GCC libstdc++ 的 nano/minimal 等精简配置属于工具链选择，本库不绑定。
-- 400×300 三色双位平面是 30,000 字节，大于 F103C8T6 全部 20KB SRAM，无法整帧缓存。本库只保存字符栅格：默认内置 8×8 字体 + `line_gap=1px`（行距 9px）在 400×300 上为 **50 列 × 33 行 = 1650 单元**（最大容量仍为 1850 单元），每单元 32 位（21 位 Unicode + 前景/背景色 + 粗体/下划线），对象内栅格数组仍为 7,400 字节。渲染时 `Present()` 分两遍（Primary→Accent）逐行生成 50 字节行位图流式交给屏幕驱动，栈上仅需一行缓冲（上限 80 字节）。
+- 400×300 三色双位平面是 30,000 字节，大于 F103C8T6 全部 20KB SRAM，无法整帧缓存。本库只保存字符栅格：默认内置 8×8 字体 + `line_gap=1px`（行距 9px）在 400×300 上为 **50 列 × 33 行 = 1650 单元**（最大容量仍为 1850 单元），每单元 32 位（21 位 Unicode + 前景/背景色 + 粗体/斜体/下划线/删除线），对象内栅格数组仍为 7,400 字节。渲染时 `Present()` 分两遍（Primary→Accent）逐行生成 50 字节行位图流式交给屏幕驱动，栈上仅需一行缓冲（上限 80 字节）。
 - **行距**：`TerminalCore::Config::line_gap` 默认 `1` px，加在每行字形单元格之后；8×8 字体实际行距为 9px。下划线画在字形底行（y=7），下一行从 y=9 开始，中间 y=8 是背景色空白像素，解决首行下划线贴住/重叠第二行的问题。需要紧凑旧布局可显式设 `cfg.line_gap = 0`；自定义字体的行距 = `字形高度×scale + line_gap`，可用 `RowPitch()` 查询。
 
 ## 功能
@@ -118,6 +118,14 @@ static Terminal cjk(cfg);   // 400×300 / 16×16 -> 25×18 格
 
 `Font` 支持字形宽高 1..16 像素、整数缩放 1..4；`cell_width = glyph_width*scale`；
 行距 `row_pitch = glyph_height*scale + Config::line_gap`（默认 `line_gap=1`）。  
+**字号**：`Font::Builtin8x8(scale)` 保留经典 8×8 像素字模的整数放大（1..4），适合小字/复古像素风；
+大字号应使用 `Font::BuiltinMono(pixel_size)`，内置 **12 / 16 / 20 / 24 / 32px** 五档原生分辨率字模
+（XH Mono，由 OFL Terminus Font 的 ASCII 子集派生）。每个字号独立设计，不是把小点阵等比放大，
+因此大字号笔画清晰、无块状割裂。源字模宽度为 6/8/10/12/16px；为容纳最小笔画补偿并留出至少 1px 字间呼吸量，水平步进为 **9/9/12/14/17px**（仍然紧凑，匹配当前粗细）。粗体/斜体超出本格的少量墨迹在渲染第二遍叠加到下一格，不截断笔画。
+`TerminalCore::SetFont(font)` 可在运行期切换字体并重算栅格（若已 `Begin` 会清屏），不增加对象内存。
+400×300 下五档分别为：12px→44×23、16px→44×17、20px→33×14、24px→28×12、32px→23×9。
+**字重与最小笔画**：12~24px 原生 Normal 的 1px 细线在电子纸上可能被吞，非粗体向右补 1px 成 2px 实心笔画；对应粗体向右补 2px 成 3px。32px 原生 Normal 本身 2px，粗体补 2px 成 4px（旧 3px 的约 133%）。
+12px 还有**字形级密度检测**：统计含 `101` 窄间隙的行数，达到 4 行判为密集字（如 m 及部分符号），只允许从笔画右端保间隙增厚，避免黑块；稀疏字（如 X）整字统一增厚，笔画交叉处连续、左右一致，不产生逐行修补导致的白缝/白洞。
 
 ```cpp
 const Font f1 = Font::Builtin8x8();   // 8×8，默认 50×33 格（line_gap=1px）
@@ -160,7 +168,7 @@ const Font f2 = Font::Builtin8x8(2);  // 16×16，25×18 格
 | 绝对定位 | `CSI H` / `f`（行;列）、`G` / `` ` ``（列）、`d`（行） | 1 基，缺省 1，截断/0 视为 1 |
 | 擦除 | `CSI J`（0 光标至末尾 / 1 开头至光标 / 2 或 3 全屏） | 用当前背景色空格填充，不移动光标 |
 | | `CSI K`（0/1/2）、`CSI X`（删 n 个字符） | 行擦除/字符擦除 |
-| SGR | `0` 复位、`1/22` 粗体、`4/24` 下划线、`7/27` 反显 | 反显在写单元时交换前景/背景；粗体将字形向右加粗一像素 |
+| SGR | `0` 复位、`1/22` 粗体、`3/23` 斜体、`4/24` 下划线、`7/27` 反显、`9/29` 删除线 | 可组合；粗体向右扩一像素；斜体为单元格内像素错切；删除线横贯字形中部，下划线在底行，行间 gap 保持空白 |
 | 颜色 | `30-37/39`、`90-97`、`40-47/49`、`100-107`、`38;5;n`/`48;5;n`、`38;2;r;g;b`/`48;2;r;g;b` | 映射到黑/白/Accent 三色（见下表） |
 | 光标显隐 | `CSI ?25h` / `CSI ?25l` | 设置 `CursorVisible`，绘制为光标单元底行下划线 |
 | 保存/恢复 | `CSI s`/`CSI u`、`ESC 7`/`ESC 8` | 保存/恢复行列；滚屏时保存行同步调整（限界内） |
@@ -181,13 +189,13 @@ const Font f2 = Font::Builtin8x8(2);  // 16×16，25×18 格
 ## 受限与注意
 
 - 所有字形按固定宽度单元处理，不实现全角双宽、组合字符、双向文字、字距调整。
-- 未实现滚动区域（DECSTBM）、插入/删除行、标签、鼠标上报、真彩 SGR（`38;2` 会尽力映射）。
+- 未实现滚动区域（DECSTBM）、插入/删除行、标签、鼠标上报、`38;2` 真彩未做精确色彩管理（按三色语义映射）。
 - 非线程安全：多个任务共享同一终端对象时在应用层加互斥锁（X-HiBer-OS 的 Mutex）。
 - 可选 `xh_textlib_std.hpp`（`StdTerminal`）会把 libstdc++ iostream/locale 带入链接，仅建议在开启选项且 Flash 充足的目标或主机端使用；F103C8T6 64KB 固件不要包含/开启。
 
 ## 测试
 
-`tests/test_textlib.cpp` 使用假 `BitmapSink` 覆盖：内置字体数据/缩放/自定义字形与回退、`Begin` 尺寸上限、`Present` 两遍层顺序与错误收尾、颜色/背景/反显/粗体/下划线像素、CR/LF/BS/TAB、自动换行与延迟换行、滚屏/反向滚屏、`CSI J/K/X/H/A/B/C/D/E/F/G/d/s/u`、SGR 基本与 256/RGB、OSC/字符集忽略、UTF-8 合法/分片/非法/过代理/过长、光标显隐、`TextStream` 十进制整数与失败状态，以及 `LightTerminal` 对象自身直接 `<<`/`Write`/`Put`/`Failed`/`ClearError`。
+`tests/test_textlib.cpp` 使用假 `BitmapSink` 覆盖：内置 8×8 与 12/16/20/24/32px 原生字库/自定义字形与回退、`Begin` 尺寸上限、`Present` 两遍层顺序与错误收尾、颜色/背景/反显/粗体/斜体/下划线/删除线像素与行间 gap、各字号栅格重算、CR/LF/BS/TAB、自动换行与延迟换行、滚屏/反向滚屏、`CSI J/K/X/H/A/B/C/D/E/F/G/d/s/u`、SGR 基本与 256/RGB、OSC/字符集忽略、UTF-8 合法/分片/非法/过代理/过长、光标显隐、`TextStream` 十进制整数与失败状态，以及 `LightTerminal` 对象自身直接 `<<`/`Write`/`Put`/`Failed`/`ClearError`。
 
 `tests/test_textlib_std.cpp` 仅在开启 `XH_TEXTLIB_ENABLE_STD_STREAM` 时构建，验证 `StdTerminal` 是真实 `std::ostream`、对象自身可 `<<` 且可绑定 `std::ostream&`、支持 `std::hex`/`std::setw`/`std::flush` 等标准操纵符、颜色/UTF-8/`Present` 渲染，以及 `badbit`/`Failed`/`ClearError` 语义；终端内容只进入栅格与 `BitmapSink`，不写 stdout。
 
@@ -195,14 +203,14 @@ const Font f2 = Font::Builtin8x8(2);  // 16×16，25×18 格
 # 默认轻量后端（只链接 xh_textlib.cpp，不引入 std 后端源/iostream 符号）
 g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror ^
   -I../X-HiBer-OS/Interface/include -Iinclude ^
-  -DXH_TEXTLIB_VERSION_STRING=\"0.2.1\" ^
+  -DXH_TEXTLIB_VERSION_STRING=\"0.3.0\" ^
   src/xh_textlib.cpp tests/test_textlib.cpp -o test_textlib.exe
 ./test_textlib.exe   # test_textlib: ALL PASS
 
 # 可选真实 std::ostream 后端
 g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror ^
   -I../X-HiBer-OS/Interface/include -Iinclude ^
-  -DXH_TEXTLIB_VERSION_STRING=\"0.2.1\" -DXH_TEXTLIB_ENABLE_STD_STREAM=1 ^
+  -DXH_TEXTLIB_VERSION_STRING=\"0.3.0\" -DXH_TEXTLIB_ENABLE_STD_STREAM=1 ^
   src/xh_textlib.cpp src/xh_textlib_std.cpp tests/test_textlib_std.cpp -o test_textlib_std.exe
 ./test_textlib_std.exe   # test_textlib_std: ALL PASS
 ```

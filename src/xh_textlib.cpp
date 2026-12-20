@@ -15,12 +15,15 @@ inline namespace v1 {
 namespace {
 
 #include "xh_font8x8.inc"
+#include "xh_font_mono.inc"
 
 constexpr uint32_t kCodepointMask = 0x1FFFFFu;
 constexpr uint32_t kFgShift = 21u;
 constexpr uint32_t kBgShift = 23u;
 constexpr uint32_t kBoldBit = 1u << 25;
 constexpr uint32_t kUnderlineBit = 1u << 26;
+constexpr uint32_t kItalicBit = 1u << 27;
+constexpr uint32_t kStrikeBit = 1u << 28;
 constexpr uint32_t kReplacement = 0xFFFDu;
 constexpr uint32_t kMaxCodepoint = 0x10FFFFu;
 
@@ -36,13 +39,14 @@ uint8_t ColorBits(TextColor color)
 /* ------------------------------------------------------------------------- */
 
 Font::Font(const Glyph *glyphs, uint16_t glyph_count, uint8_t glyph_width,
-           uint8_t glyph_height, uint8_t scale)
+           uint8_t glyph_height, uint8_t scale, uint8_t advance, bool native_mono)
     : glyphs_(glyphs),
       glyph_count_(glyph_count),
       glyph_width_(glyph_width),
       glyph_height_(glyph_height),
       scale_(scale == 0u ? 1u : scale)
 {
+  native_mono_ = native_mono;
   if ((glyph_width_ > 16u) || (glyph_height_ == 0u) || (glyph_width_ == 0u)) {
     glyphs_ = nullptr;
     glyph_count_ = 0;
@@ -52,14 +56,15 @@ Font::Font(const Glyph *glyphs, uint16_t glyph_count, uint8_t glyph_width,
   }
   const uint32_t cw = static_cast<uint32_t>(glyph_width_) * scale_;
   const uint32_t ch = static_cast<uint32_t>(glyph_height_) * scale_;
-  if ((cw > 255u) || (ch > 255u)) {
+  const uint32_t cellw = (advance == 0u) ? cw : static_cast<uint32_t>(advance);
+  if ((cw > 255u) || (ch > 255u) || (cellw < cw) || (cellw > 255u)) {
     glyphs_ = nullptr;
     glyph_count_ = 0;
     glyph_width_ = glyph_height_ = 0;
     cell_width_ = cell_height_ = 0;
     return;
   }
-  cell_width_ = static_cast<uint8_t>(cw);
+  cell_width_ = static_cast<uint8_t>(cellw);
   cell_height_ = static_cast<uint8_t>(ch);
 }
 
@@ -67,6 +72,24 @@ Font Font::Builtin8x8(uint8_t scale)
 {
   return Font(kFont8x8Glyphs, static_cast<uint16_t>(sizeof(kFont8x8Glyphs) / sizeof(kFont8x8Glyphs[0])),
               8u, 8u, scale);
+}
+
+Font Font::BuiltinMono(uint8_t pixel_size)
+{
+  switch (pixel_size) {
+    case 12u:
+      return Font(kMono12Glyphs, 95u, 6u, 12u, 1u, 9u, true);
+    case 16u:
+      return Font(kMono16Glyphs, 95u, 8u, 16u, 1u, 9u, true);
+    case 20u:
+      return Font(kMono20Glyphs, 95u, 10u, 20u, 1u, 12u, true);
+    case 24u:
+      return Font(kMono24Glyphs, 95u, 12u, 24u, 1u, 14u, true);
+    case 32u:
+      return Font(kMono32Glyphs, 95u, 16u, 32u, 1u, 17u, true);
+    default:
+      return Font();
+  }
 }
 
 const Glyph *Font::Find(uint32_t codepoint) const
@@ -199,6 +222,8 @@ void TerminalCore::Reset()
   bg_ = default_bg_;
   bold_ = false;
   underline_ = false;
+  italic_ = false;
+  strike_ = false;
   inverse_ = false;
   cursor_col_ = 0;
   cursor_row_ = 0;
@@ -253,12 +278,36 @@ XH_Status TerminalCore::Begin(BitmapSink *sink)
   return XH_STATUS_OK;
 }
 
+XH_Status TerminalCore::SetFont(const Font &font)
+{
+  if (!font.Valid()) {
+    return XH_STATUS_ARG_ERR;
+  }
+  if (sink_ == nullptr) {
+    font_ = font;
+    return XH_STATUS_OK;
+  }
+  const uint32_t cols = sink_->Width() / font.CellWidth();
+  const uint32_t rows = sink_->Height() /
+                        (static_cast<uint32_t>(font.CellHeight()) + cfg_.line_gap);
+  if ((cols == 0u) || (rows == 0u) || (cols > 0xFFFFu) || (rows > 0xFFFFu) ||
+      (cols * rows > XH_TEXT_MAX_CELLS)) {
+    return XH_STATUS_OUT_OF_RANGE;
+  }
+  font_ = font;
+  cols_ = static_cast<uint16_t>(cols);
+  rows_ = static_cast<uint16_t>(rows);
+  Reset();
+  return XH_STATUS_OK;
+}
+
 uint32_t TerminalCore::Pack(uint32_t cp, TextColor fg, TextColor bg, bool bold,
-                        bool underline)
+                        bool underline, bool italic, bool strike)
 {
   return (cp & kCodepointMask) | (static_cast<uint32_t>(ColorBits(fg)) << kFgShift) |
          (static_cast<uint32_t>(ColorBits(bg)) << kBgShift) |
-         (bold ? kBoldBit : 0u) | (underline ? kUnderlineBit : 0u);
+         (bold ? kBoldBit : 0u) | (underline ? kUnderlineBit : 0u) |
+         (italic ? kItalicBit : 0u) | (strike ? kStrikeBit : 0u);
 }
 
 uint32_t TerminalCore::BlankCell() const
@@ -310,6 +359,38 @@ TextColor TerminalCore::CellBackground(uint16_t col, uint16_t row) const
   }
   const uint32_t cell = cells_[static_cast<uint32_t>(row) * cols_ + col];
   return static_cast<TextColor>((cell >> kBgShift) & 0x03u);
+}
+
+bool TerminalCore::CellBold(uint16_t col, uint16_t row) const
+{
+  if ((col >= cols_) || (row >= rows_)) {
+    return false;
+  }
+  return (cells_[static_cast<uint32_t>(row) * cols_ + col] & kBoldBit) != 0u;
+}
+
+bool TerminalCore::CellUnderline(uint16_t col, uint16_t row) const
+{
+  if ((col >= cols_) || (row >= rows_)) {
+    return false;
+  }
+  return (cells_[static_cast<uint32_t>(row) * cols_ + col] & kUnderlineBit) != 0u;
+}
+
+bool TerminalCore::CellItalic(uint16_t col, uint16_t row) const
+{
+  if ((col >= cols_) || (row >= rows_)) {
+    return false;
+  }
+  return (cells_[static_cast<uint32_t>(row) * cols_ + col] & kItalicBit) != 0u;
+}
+
+bool TerminalCore::CellStrike(uint16_t col, uint16_t row) const
+{
+  if ((col >= cols_) || (row >= rows_)) {
+    return false;
+  }
+  return (cells_[static_cast<uint32_t>(row) * cols_ + col] & kStrikeBit) != 0u;
 }
 
 void TerminalCore::ClampCursor()
@@ -411,7 +492,7 @@ void TerminalCore::PutCodepoint(uint32_t cp)
   const TextColor eff_fg = inverse_ ? bg_ : fg_;
   const TextColor eff_bg = inverse_ ? fg_ : bg_;
   cells_[static_cast<uint32_t>(cursor_row_) * cols_ + cursor_col_] =
-      Pack(cp, eff_fg, eff_bg, bold_, underline_);
+      Pack(cp, eff_fg, eff_bg, bold_, underline_, italic_, strike_);
   dirty_ = true;
   if (cursor_col_ + 1u < cols_) {
     ++cursor_col_;
@@ -812,7 +893,7 @@ void TerminalCore::Sgr()
   if (param_count_ == 0u) {
     fg_ = default_fg_;
     bg_ = default_bg_;
-    bold_ = underline_ = inverse_ = false;
+    bold_ = underline_ = italic_ = strike_ = inverse_ = false;
     return;
   }
   for (uint8_t i = 0; i < param_count_; ++i) {
@@ -820,19 +901,27 @@ void TerminalCore::Sgr()
     if (code == 0u) {
       fg_ = default_fg_;
       bg_ = default_bg_;
-      bold_ = underline_ = inverse_ = false;
+      bold_ = underline_ = italic_ = strike_ = inverse_ = false;
     } else if (code == 1u) {
       bold_ = true;
+    } else if (code == 3u) {
+      italic_ = true;
     } else if (code == 4u) {
       underline_ = true;
     } else if (code == 7u) {
       inverse_ = true;
+    } else if (code == 9u) {
+      strike_ = true;
     } else if (code == 22u) {
       bold_ = false;
+    } else if (code == 23u) {
+      italic_ = false;
     } else if (code == 24u) {
       underline_ = false;
     } else if (code == 27u) {
       inverse_ = false;
+    } else if (code == 29u) {
+      strike_ = false;
     } else if ((code >= 30u) && (code <= 37u)) {
       MapSgrColor(static_cast<uint8_t>(code - 30u), false, false);
     } else if (code == 39u) {
@@ -1043,6 +1132,52 @@ void TerminalCore::RenderRow(BitmapLayer layer, uint16_t y, uint8_t *out) const
   if (in_glyph && (src_row >= gh)) {
     return;
   }
+  /* 斜体：在字形单元格内做像素错切，向右倾斜；内置 8x8 字模最右列为空，
+     因此 scale 1..4 的 max_slant=1..4px 不截断笔画。下划线/删除线保持水平。 */
+  uint16_t slant_max = static_cast<uint16_t>(ch) / 8u;
+  if (slant_max == 0u) {
+    slant_max = 1u;
+  }
+  const uint16_t strike_row = static_cast<uint16_t>(ch - 1u) / 2u;
+  const uint16_t underline_row = static_cast<uint16_t>(ch) - 1u;
+  const uint16_t glyph_pixels = static_cast<uint16_t>(gw) * scale;
+  /* 最小笔画补偿：12~24px 原生 Terminus Normal 为 1px 细线，电子纸小尺寸易吞笔画；
+     非粗体向右补 1px → 至少 2px 实心笔画。32px 常规本身已是 2px，无需补偿。
+     粗体：薄字模 1px→3px（右扩2px），32px 2px→4px（右扩2px，约为旧3px的133%）。
+     经典8x8/自定义非薄原生字体保持原来的粗体+1px。 */
+  const bool thin_native = font_.IsNativeMono() && (scale == 1u) &&
+                           ((gh == 12u) || (gh == 16u) || (gh == 20u) || (gh == 24u));
+  const uint8_t normal_grow = thin_native ? 1u : 0u;
+  const uint8_t bold_extra = (thin_native || (gh >= 32u)) ? 2u : 1u;
+  /* 12px 字形级密度检查：统计含“101”窄间隙的像素行数。
+     达到阈值的密集字（典型 m，行内多根1px竖笔仅隔1px）使用保间隙加厚：
+     只从笔画右端向外补，且不能紧贴下一段笔画，避免字腔被填成黑块。
+     稀疏字（典型 X，两段斜笔之间有3px主间隙）整字统一按请求增厚，保持
+     左右对称、中心连续，不产生逐行增厚差异导致的白缝/白洞。 */
+  const bool row_density12 = thin_native && (gh == 12u);
+  auto IsDense12 = [&](const Glyph *glyph) -> bool {
+    if (!row_density12 || (glyph == nullptr) || (glyph->rows == nullptr)) {
+      return false;
+    }
+    uint8_t tight_rows = 0u;
+    for (uint8_t r = 0u; r < gh; ++r) {
+      const uint16_t v = glyph->rows[r];
+      bool tight = false;
+      for (uint8_t c = 1u; (c + 1u) < gw; ++c) {
+        const bool left = ((v >> (16u - c)) & 1u) != 0u;
+        const bool mid = ((v >> (15u - c)) & 1u) != 0u;
+        const bool right = ((v >> (14u - c)) & 1u) != 0u;
+        if (left && !mid && right) {
+          tight = true;
+          break;
+        }
+      }
+      if (tight) {
+        ++tight_rows;
+      }
+    }
+    return tight_rows >= 4u;
+  };
   for (uint16_t cx = 0; cx < cols_; ++cx) {
     const uint32_t cell = cells_[static_cast<uint32_t>(ry) * cols_ + cx];
     const uint32_t cp = cell & kCodepointMask;
@@ -1050,29 +1185,66 @@ void TerminalCore::RenderRow(BitmapLayer layer, uint16_t y, uint8_t *out) const
     const TextColor bg = static_cast<TextColor>((cell >> kBgShift) & 0x03u);
     const bool bold = (cell & kBoldBit) != 0u;
     const bool underline = (cell & kUnderlineBit) != 0u;
+    const bool italic = (cell & kItalicBit) != 0u;
+    const bool strike = (cell & kStrikeBit) != 0u;
     const Glyph *glyph = font_.Find(cp);
-      const uint16_t bits =
-          (in_glyph && (glyph != nullptr) && (glyph->rows != nullptr))
-              ? glyph->rows[src_row]
-              : 0u;
+    const bool dense12 = IsDense12(glyph);
+    const uint16_t bits =
+        (in_glyph && (glyph != nullptr) && (glyph->rows != nullptr))
+            ? glyph->rows[src_row]
+            : 0u;
+    uint16_t slant = 0u;
+    if (in_glyph && italic && (ch > 1u)) {
+      const uint16_t span = static_cast<uint16_t>(ch - 1u);
+      slant = static_cast<uint16_t>(((span - gy) * slant_max + (span - 1u)) / span);
+    }
     for (uint8_t px = 0; px < cw; ++px) {
       const uint32_t x = static_cast<uint32_t>(cx) * cw + px;
       if (x >= pixel_width_) {
         break;
       }
-      const uint8_t src_col = static_cast<uint8_t>(px / scale);
-      if (src_col >= gw) {
-        continue;
+      const int16_t sx = static_cast<int16_t>(px) - static_cast<int16_t>(slant);
+      bool on = false;
+      const uint8_t grow = bold ? bold_extra : normal_grow;
+      const uint16_t grow_span = static_cast<uint16_t>(grow) * scale;
+      if (in_glyph && (sx >= 0) &&
+          (static_cast<uint16_t>(sx) < (glyph_pixels + grow_span))) {
+        const uint16_t sxp = static_cast<uint16_t>(sx);
+        if (sxp < glyph_pixels) {
+          const uint8_t src_col = static_cast<uint8_t>(sxp / scale);
+          on = ((bits >> (15u - src_col)) & 1u) != 0u;
+        }
+        if (grow > 0u) {
+          const uint16_t src_col = sxp / scale;
+          for (uint8_t k = 1u; k <= grow; ++k) {
+            if (src_col >= k) {
+              const uint16_t prev_col = src_col - k;
+              if (prev_col < gw) {
+                bool contribute =
+                    (((bits >> (15u - static_cast<uint8_t>(prev_col))) & 1u) != 0u);
+                if (contribute && dense12) {
+                  const bool prev_is_run_end =
+                      (prev_col + 1u >= gw) ||
+                      (((bits >> (15u - static_cast<uint8_t>(prev_col + 1u))) & 1u) == 0u);
+                  const bool touches_next_run =
+                      (src_col + 1u < gw) &&
+                      (((bits >> (15u - static_cast<uint8_t>(src_col + 1u))) & 1u) != 0u);
+                  contribute = prev_is_run_end && !touches_next_run;
+                }
+                on = on || contribute;
+              }
+            }
+          }
+        }
       }
-      bool on = in_glyph && (((bits >> (15u - src_col)) & 1u) != 0u);
-      if (in_glyph && bold && (src_col > 0u)) {
-        on = on || (((bits >> (16u - src_col)) & 1u) != 0u);
+      if (in_glyph && underline && (gy == underline_row)) {
+        on = true;
       }
-      if (in_glyph && underline && (gy == static_cast<uint16_t>(ch) - 1u)) {
+      if (in_glyph && strike && (gy == strike_row)) {
         on = true;
       }
       if (in_glyph && cursor_visible_ && (ry == cursor_row_) && (cx == cursor_col_) &&
-          (gy == static_cast<uint16_t>(ch) - 1u)) {
+          (gy == underline_row)) {
         on = true;
       }
       const TextColor pix = on ? fg : bg;
@@ -1080,6 +1252,82 @@ void TerminalCore::RenderRow(BitmapLayer layer, uint16_t y, uint8_t *out) const
                                                        : (pix == TextColor::Accent);
       if (ink) {
         out[x >> 3] |= static_cast<uint8_t>(0x80u >> (x & 7u));
+      }
+    }
+  }
+  /* 紧凑步进下，粗体/斜体允许字形向右略微伸出本单元：第二遍只叠加溢出墨迹，
+     不重画下一格背景，避免加粗或倾斜被单元边界硬截断。 */
+  if (in_glyph) {
+    for (uint16_t cx = 0; cx < cols_; ++cx) {
+      const uint32_t cell = cells_[static_cast<uint32_t>(ry) * cols_ + cx];
+      const bool bold = (cell & kBoldBit) != 0u;
+      const bool italic = (cell & kItalicBit) != 0u;
+      if (!bold && !italic) {
+        continue;
+      }
+      const uint32_t cp = cell & kCodepointMask;
+      const TextColor fg = static_cast<TextColor>((cell >> kFgShift) & 0x03u);
+      const Glyph *glyph = font_.Find(cp);
+      const bool dense12 = IsDense12(glyph);
+      const uint16_t bits =
+          ((glyph != nullptr) && (glyph->rows != nullptr)) ? glyph->rows[src_row] : 0u;
+      uint16_t slant = 0u;
+      if (italic && (ch > 1u)) {
+        const uint16_t span = static_cast<uint16_t>(ch - 1u);
+        slant = static_cast<uint16_t>(((span - gy) * slant_max + (span - 1u)) / span);
+      }
+      const uint8_t grow = bold ? bold_extra : normal_grow;
+      const uint16_t grow_span = static_cast<uint16_t>(grow) * scale;
+      const uint16_t limit = static_cast<uint16_t>(slant + grow_span);
+      for (uint16_t px = cw; px < static_cast<uint16_t>(cw + limit); ++px) {
+        const uint32_t x = static_cast<uint32_t>(cx) * cw + px;
+        if (x >= pixel_width_) {
+          break;
+        }
+        const int16_t sx = static_cast<int16_t>(px) - static_cast<int16_t>(slant);
+        if ((sx < 0) ||
+            (static_cast<uint16_t>(sx) >= (glyph_pixels + grow_span))) {
+          continue;
+        }
+        const uint16_t sxp = static_cast<uint16_t>(sx);
+        bool on = false;
+        if (sxp < glyph_pixels) {
+          const uint8_t src_col = static_cast<uint8_t>(sxp / scale);
+          on = ((bits >> (15u - src_col)) & 1u) != 0u;
+        }
+        if (grow > 0u) {
+          const uint16_t src_col = sxp / scale;
+          for (uint8_t k = 1u; k <= grow; ++k) {
+            if (src_col >= k) {
+              const uint16_t prev_col = src_col - k;
+              if (prev_col < gw) {
+                bool contribute =
+                    (((bits >> (15u - static_cast<uint8_t>(prev_col))) & 1u) != 0u);
+                if (contribute && dense12) {
+                  const bool prev_is_run_end =
+                      (prev_col + 1u >= gw) ||
+                      (((bits >> (15u - static_cast<uint8_t>(prev_col + 1u))) & 1u) == 0u);
+                  const bool touches_next_run =
+                      (src_col + 1u < gw) &&
+                      (((bits >> (15u - static_cast<uint8_t>(src_col + 1u))) & 1u) != 0u);
+                  contribute = prev_is_run_end && !touches_next_run;
+                }
+                on = on || contribute;
+              }
+            }
+          }
+        }
+        if (!on) {
+          continue;
+        }
+        const uint8_t mask = static_cast<uint8_t>(0x80u >> (x & 7u));
+        const bool ink = (layer == BitmapLayer::Primary) ? (fg == TextColor::Black)
+                                                         : (fg == TextColor::Accent);
+        if (ink) {
+          out[x >> 3] |= mask;
+        } else {
+          out[x >> 3] &= static_cast<uint8_t>(~mask);
+        }
       }
     }
   }

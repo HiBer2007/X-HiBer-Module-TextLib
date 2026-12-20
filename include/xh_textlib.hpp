@@ -36,7 +36,7 @@
 #include <cstdint>
 
 #ifndef XH_TEXTLIB_VERSION_STRING
-#define XH_TEXTLIB_VERSION_STRING "0.2.1"
+#define XH_TEXTLIB_VERSION_STRING "0.3.0"
 #endif
 #ifndef XH_TEXT_MAX_CELLS
 #define XH_TEXT_MAX_CELLS 1850u
@@ -73,10 +73,17 @@ class Font {
  public:
   Font() = default;
   Font(const Glyph *glyphs, uint16_t glyph_count, uint8_t glyph_width,
-       uint8_t glyph_height, uint8_t scale = 1);
+       uint8_t glyph_height, uint8_t scale = 1, uint8_t advance = 0,
+       bool native_mono = false);
 
   /** @brief 内置 8x8 ASCII（0x20..0x7E，公有领域 font8x8_basic）。 */
   static Font Builtin8x8(uint8_t scale = 1);
+  /**
+   * @brief 原生分辨率等宽点阵 ASCII：12/16/20/24/32 px（非小字放大）。
+   *        由 Terminus Font 4.49.1 Normal 的 ASCII 子集转换并加右侧留白，
+   *        派生字形按 OFL 改名为 XH Mono；其他字号返回无效 Font。
+   */
+  static Font BuiltinMono(uint8_t pixel_size);
 
   bool Valid() const { return (glyphs_ != nullptr) && (cell_width_ != 0u) && (cell_height_ != 0u); }
   uint8_t CellWidth() const { return cell_width_; }
@@ -84,6 +91,7 @@ class Font {
   uint8_t GlyphWidth() const { return glyph_width_; }
   uint8_t GlyphHeight() const { return glyph_height_; }
   uint8_t Scale() const { return scale_; }
+  bool IsNativeMono() const { return native_mono_; }
   uint16_t GlyphCount() const { return glyph_count_; }
   /** @brief 查找字形；未知码点回退到 '?'（如存在），再没有则 nullptr。 */
   const Glyph *Find(uint32_t codepoint) const;
@@ -96,6 +104,7 @@ class Font {
   uint8_t scale_ = 1;
   uint8_t cell_width_ = 0;
   uint8_t cell_height_ = 0;
+  bool native_mono_ = false;
 };
 
 /**
@@ -184,6 +193,8 @@ class TerminalCore {
   XH_Status Begin(BitmapSink *sink);
   /** @brief 直接喂原始字节（UTF-8 + TTY 转义）。 */
   XH_Status Feed(const uint8_t *data, uint32_t len);
+  /** @brief 切换字体（内置 8x8 的 scale 1..4 即 8/16/24/32px）；已 Begin 时重算栅格并清屏。 */
+  XH_Status SetFont(const Font &font);
   /** @brief 把当前栅格渲染到绑定目标；refresh=true 时提交后请求屏幕刷新。 */
   XH_Status Present(bool refresh = true);
 
@@ -212,6 +223,10 @@ class TerminalCore {
   uint32_t CodepointAt(uint16_t col, uint16_t row) const;
   TextColor CellForeground(uint16_t col, uint16_t row) const;
   TextColor CellBackground(uint16_t col, uint16_t row) const;
+  bool CellBold(uint16_t col, uint16_t row) const;
+  bool CellUnderline(uint16_t col, uint16_t row) const;
+  bool CellItalic(uint16_t col, uint16_t row) const;
+  bool CellStrike(uint16_t col, uint16_t row) const;
 
   static const char *Version() { return XH_TEXTLIB_VERSION_STRING; }
 
@@ -232,7 +247,7 @@ class TerminalCore {
   static TextColor RgbToColor(uint8_t r, uint8_t g, uint8_t b);
 
   static uint32_t Pack(uint32_t cp, TextColor fg, TextColor bg, bool bold,
-                       bool underline);
+                       bool underline, bool italic = false, bool strike = false);
   uint32_t BlankCell() const;
   void EraseCells(uint32_t start, uint32_t count);
   void ScrollUp();
@@ -261,6 +276,8 @@ class TerminalCore {
   TextColor default_bg_ = TextColor::White;
   bool bold_ = false;
   bool underline_ = false;
+  bool italic_ = false;
+  bool strike_ = false;
   bool inverse_ = false;
   bool cursor_visible_ = false;
   bool auto_wrap_ = true;

@@ -714,6 +714,258 @@ void TestTextStreamNumbers()
   CHECK(&generic.Put('p') == &generic);
 }
 
+/* 各重要字号（8/16/24/32px = 内置 8x8 整数倍 1..4）与粗体、斜体、下划线、删除线。 */
+void TestSizesAndStyles()
+{
+  for (uint8_t scale = 1u; scale <= 4u; ++scale) {
+    const Font font = Font::Builtin8x8(scale);
+    const uint16_t cw = static_cast<uint16_t>(8u * scale);
+    const uint16_t ch = static_cast<uint16_t>(8u * scale);
+    const uint16_t pitch = static_cast<uint16_t>(ch + 1u);
+    FakeSink sink(400, 300);
+    Terminal tty;
+    CHECK(tty.SetFont(font) == XH_STATUS_OK);
+    CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+    CHECK(tty.RowPitch() == pitch);
+    CHECK(tty.Columns() == static_cast<uint16_t>(400u / cw));
+    CHECK(tty.Rows() == static_cast<uint16_t>(300u / pitch));
+    CHECK(tty.SetFont(Font()) == XH_STATUS_ARG_ERR); /* 无效字体不破坏当前栅格 */
+    CHECK(tty.RowPitch() == pitch);
+
+    tty << "\x1b[0mN\x1b[0m\r\n"
+           "\x1b[1mB\x1b[0m\r\n"
+           "\x1b[3mI\x1b[0m\r\n"
+           "\x1b[4mU\x1b[0m\r\n"
+           "\x1b[9mS\x1b[0m\r\n"
+           "\x1b[1;3;4;9mX\x1b[0m";
+    CHECK(!tty.CellBold(0, 0) && !tty.CellItalic(0, 0) &&
+          !tty.CellUnderline(0, 0) && !tty.CellStrike(0, 0));
+    CHECK(tty.CellBold(0, 1) && !tty.CellItalic(0, 1) &&
+          !tty.CellUnderline(0, 1) && !tty.CellStrike(0, 1));
+    CHECK(!tty.CellBold(0, 2) && tty.CellItalic(0, 2) &&
+          !tty.CellUnderline(0, 2) && !tty.CellStrike(0, 2));
+    CHECK(!tty.CellBold(0, 3) && !tty.CellItalic(0, 3) &&
+          tty.CellUnderline(0, 3) && !tty.CellStrike(0, 3));
+    CHECK(!tty.CellBold(0, 4) && !tty.CellItalic(0, 4) &&
+          !tty.CellUnderline(0, 4) && tty.CellStrike(0, 4));
+    CHECK(tty.CellBold(0, 5) && tty.CellItalic(0, 5) &&
+          tty.CellUnderline(0, 5) && tty.CellStrike(0, 5));
+    /* 23/29 分别关闭斜体/删除线，不影响其它样式 */
+    tty << "\r\n\x1b[1;3;4;9m\x1b[23mY\x1b[29mZ\x1b[0m";
+    CHECK(tty.CellBold(0, 6) && !tty.CellItalic(0, 6) &&
+          tty.CellUnderline(0, 6) && tty.CellStrike(0, 6));
+    CHECK(tty.CellBold(1, 6) && !tty.CellItalic(1, 6) &&
+          tty.CellUnderline(1, 6) && !tty.CellStrike(1, 6));
+    CHECK(tty.Present(false) == XH_STATUS_OK);
+
+    /* 删除线在字形中部整格贯通；下划线在底行贯通；行间 gap 为空白。 */
+    const uint16_t strike_y = static_cast<uint16_t>(4u * pitch + (ch - 1u) / 2u);
+    const uint16_t underline_y = static_cast<uint16_t>(3u * pitch + ch - 1u);
+    for (uint16_t x = 0; x < cw; ++x) {
+      CHECK(sink.Pixel(BitmapLayer::Primary, x, strike_y));
+      CHECK(sink.Pixel(BitmapLayer::Primary, x, underline_y));
+    }
+    for (uint16_t row = 0; row < 7u; ++row) {
+      const uint16_t gap_y = static_cast<uint16_t>(row * pitch + ch);
+      for (uint16_t x = 0; x < 400u; ++x) {
+        CHECK(!sink.Pixel(BitmapLayer::Primary, x, gap_y));
+      }
+    }
+
+    /* 斜体：'I' 顶行向右倾斜 scale 像素（正常位置空白、右移后点亮）。 */
+    const Glyph *gi = font.Find('I');
+    CHECK(gi != nullptr);
+    uint32_t first_col = 0u;
+    while ((first_col < 8u) && (GlyphBit(gi, first_col, 0u) == 0u)) {
+      ++first_col;
+    }
+    CHECK(first_col < 8u);
+    const uint16_t italic_top = static_cast<uint16_t>(2u * pitch);
+    CHECK(!sink.Pixel(BitmapLayer::Primary, first_col * scale, italic_top));
+    CHECK(sink.Pixel(BitmapLayer::Primary, first_col * scale + scale, italic_top));
+  }
+}
+
+/* 原生分辨率字库：12/16/20/24/32px 各自独立的字形，不是 8x8 放大。 */
+void TestNativeFonts()
+{
+  struct Spec {
+    uint8_t size;
+    uint8_t glyph_width;
+    uint8_t advance;
+  };
+  static const Spec specs[5] = {{12u, 6u, 9u},
+                                {16u, 8u, 9u},
+                                {20u, 10u, 12u},
+                                {24u, 12u, 14u},
+                                {32u, 16u, 17u}};
+  CHECK(!Font::BuiltinMono(8u).Valid());
+  CHECK(!Font::BuiltinMono(28u).Valid());
+  for (uint32_t i = 0; i < 5u; ++i) {
+    const Spec &sp = specs[i];
+    const Font font = Font::BuiltinMono(sp.size);
+    CHECK(font.Valid());
+    CHECK(font.GlyphWidth() == sp.glyph_width);
+    CHECK(font.GlyphHeight() == sp.size);
+    CHECK(font.CellWidth() == sp.advance);
+    CHECK(font.CellHeight() == sp.size);
+    CHECK(font.Scale() == 1u);
+    CHECK(font.IsNativeMono());
+    CHECK(font.GlyphCount() == 95u);
+    for (uint32_t cp = 0x20u; cp <= 0x7Eu; ++cp) {
+      const Glyph *g = font.Find(cp);
+      CHECK(g != nullptr && g->codepoint == cp && g->rows != nullptr);
+      if ((g == nullptr) || (cp == static_cast<uint32_t>(' '))) {
+        continue;
+      }
+      bool has_ink = false;
+      for (uint32_t y = 0; y < sp.size; ++y) {
+        if (g->rows[y] != 0u) {
+          has_ink = true;
+          break;
+        }
+      }
+      CHECK(has_ink);
+    }
+
+    FakeSink sink(400, 300);
+    Terminal tty;
+    CHECK(tty.SetFont(font) == XH_STATUS_OK);
+    CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+    CHECK(tty.RowPitch() == static_cast<uint16_t>(sp.size + 1u));
+    CHECK(tty.Columns() == static_cast<uint16_t>(400u / sp.advance));
+    CHECK(tty.Rows() == static_cast<uint16_t>(300u / (sp.size + 1u)));
+    tty << "M";
+    CHECK(tty.Present(false) == XH_STATUS_OK);
+    const Glyph *m = font.Find('M');
+    CHECK(m != nullptr);
+    const uint8_t normal_grow = (sp.size < 32u) ? 1u : 0u;
+    for (uint32_t y = 0; y < sp.size; ++y) {
+      for (uint32_t x = 0; x < sp.advance; ++x) {
+        bool expected = false;
+        if ((x < sp.glyph_width) && (GlyphBit(m, x, y) != 0u)) {
+          expected = true;
+        }
+        for (uint32_t k = 1u; k <= normal_grow; ++k) {
+          if ((x >= k) && (x - k < sp.glyph_width) &&
+              (GlyphBit(m, x - k, y) != 0u)) {
+            expected = true;
+          }
+        }
+        CHECK(sink.Pixel(BitmapLayer::Primary, x, y) == expected);
+      }
+    }
+
+    /* 粗体权重：12~24px 薄字模常规经最小笔画补偿后为2px，粗体再右扩2px成3px；
+       32px 常规2px，粗体右扩2px成4px（旧实现为3px，约加厚33%）。 */
+    CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+    tty << "\x1b[1mI\x1b[0m";
+    CHECK(tty.Present(false) == XH_STATUS_OK);
+    const Glyph *gi = font.Find('I');
+    CHECK(gi != nullptr);
+    const uint32_t stem_row = sp.size / 2u; /* 'I' 中段竖直笔画所在行 */
+    const uint16_t stem_bits = gi->rows[stem_row];
+    uint32_t stem_first = 0u;
+    while ((stem_first < sp.glyph_width) &&
+           (((stem_bits >> (15u - stem_first)) & 1u) == 0u)) {
+      ++stem_first;
+    }
+    uint32_t stem_last = stem_first;
+    while ((stem_last + 1u < sp.glyph_width) &&
+           (((stem_bits >> (15u - (stem_last + 1u))) & 1u) != 0u)) {
+      ++stem_last;
+    }
+    const uint32_t stem_width = stem_last - stem_first + 1u;
+    CHECK(stem_width == (sp.size == 32u ? 2u : 1u));
+    const uint32_t bold_extra = 2u;
+    for (uint32_t x = 0; x < sp.advance; ++x) {
+      const bool expected =
+          (x >= stem_first) && (x <= stem_last + bold_extra);
+      CHECK(sink.Pixel(BitmapLayer::Primary, x, stem_row) == expected);
+    }
+
+    /* 12px 高密度小写 m（竖笔间隔仅1px）：补偿/加粗不能填死字腔。 */
+    if (sp.size == 12u) {
+      CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+      tty << "m";
+      CHECK(tty.Present(false) == XH_STATUS_OK);
+      CHECK(sink.Pixel(BitmapLayer::Primary, 0u, 5u));
+      CHECK(!sink.Pixel(BitmapLayer::Primary, 1u, 5u));
+      CHECK(sink.Pixel(BitmapLayer::Primary, 2u, 5u));
+      CHECK(!sink.Pixel(BitmapLayer::Primary, 3u, 5u));
+      CHECK(sink.Pixel(BitmapLayer::Primary, 4u, 5u));
+      CHECK(sink.Pixel(BitmapLayer::Primary, 5u, 5u));
+      CHECK(!sink.Pixel(BitmapLayer::Primary, 6u, 5u));
+      /* 密集12px m：内竖笔保1px字腔，只允许最右笔画向右增厚，不糊成黑块。 */
+      CHECK(sink.Pixel(BitmapLayer::Primary, 4u, 4u));
+      CHECK(!sink.Pixel(BitmapLayer::Primary, 5u, 4u));
+      CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+      tty << "\x1b[1mm";
+      CHECK(tty.Present(false) == XH_STATUS_OK);
+      CHECK(sink.Pixel(BitmapLayer::Primary, 0u, 5u));
+      CHECK(!sink.Pixel(BitmapLayer::Primary, 1u, 5u));
+      CHECK(sink.Pixel(BitmapLayer::Primary, 2u, 5u));
+      CHECK(!sink.Pixel(BitmapLayer::Primary, 3u, 5u));
+      CHECK(sink.Pixel(BitmapLayer::Primary, 4u, 5u));
+      CHECK(sink.Pixel(BitmapLayer::Primary, 5u, 5u));
+      CHECK(sink.Pixel(BitmapLayer::Primary, 6u, 5u));
+      CHECK(!sink.Pixel(BitmapLayer::Primary, 7u, 5u));
+      CHECK(sink.Pixel(BitmapLayer::Primary, 4u, 4u));
+      CHECK(sink.Pixel(BitmapLayer::Primary, 5u, 4u));
+
+      /* X 是稀疏字形（窄间隙行数不足阈值）：整字统一增厚，三行/四行一致，
+         交叉处连成实体，不因逐行限制出现白线或白洞。 */
+      CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+      tty << "X";
+      CHECK(tty.Present(false) == XH_STATUS_OK);
+      for (uint32_t x = 0; x < 6u; ++x) {
+        CHECK(sink.Pixel(BitmapLayer::Primary, x, 2u) ==
+              ((x == 0u) || (x == 1u) || (x == 4u) || (x == 5u)));
+        CHECK(sink.Pixel(BitmapLayer::Primary, x, 4u) ==
+              ((x >= 1u) && (x <= 4u)));
+      }
+      CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+      tty << "\x1b[1mX";
+      CHECK(tty.Present(false) == XH_STATUS_OK);
+      for (uint32_t x = 0; x < 8u; ++x) {
+        CHECK(sink.Pixel(BitmapLayer::Primary, x, 2u) ==
+              ((x == 0u) || (x == 1u) || (x == 2u) || (x == 4u) ||
+               (x == 5u) || (x == 6u)));
+        CHECK(sink.Pixel(BitmapLayer::Primary, x, 4u) ==
+              ((x >= 1u) && (x <= 5u)));
+      }
+    }
+
+    /* 运行中切到下一档：栅格重算并清屏，旧单元不残留。 */
+    const Font next = Font::BuiltinMono(sp.size == 32u ? 12u : static_cast<uint8_t>(sp.size + 4u));
+    if (next.Valid()) {
+      CHECK(tty.SetFont(next) == XH_STATUS_OK);
+      CHECK(tty.CodepointAt(0, 0) == ' ');
+      CHECK(tty.RowPitch() == static_cast<uint16_t>(next.GlyphHeight() + 1u));
+      CHECK(tty.Columns() == static_cast<uint16_t>(400u / next.CellWidth()));
+    }
+  }
+
+  /* 紧凑步进下的斜体溢出：8x8 满格自定义字形 + advance=8，顶行斜体右移1px，
+     最右像素必须叠加到下一格 x=8，不能被单元边界截断，也不能被空白格背景擦掉。 */
+  static const uint16_t full_rows[8] = {0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu,
+                                         0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu};
+  static const Glyph full_glyph[1] = {{'W', full_rows}};
+  const Font tight(full_glyph, 1u, 8u, 8u, 1u, 8u);
+  CHECK(tight.Valid() && tight.CellWidth() == 8u);
+  FakeSink tight_sink(32, 18);
+  Terminal::Config tight_cfg;
+  tight_cfg.font = &tight;
+  Terminal tight_tty(tight_cfg);
+  CHECK(tight_tty.Begin(&tight_sink) == XH_STATUS_OK);
+  tight_tty << "\x1b[3mW";
+  CHECK(tight_tty.Present(false) == XH_STATUS_OK);
+  CHECK(!tight_sink.Pixel(BitmapLayer::Primary, 0u, 0u));
+  for (uint32_t x = 1u; x <= 8u; ++x) {
+    CHECK(tight_sink.Pixel(BitmapLayer::Primary, x, 0u)); /* x=8 为邻格溢出 */
+  }
+}
+
 }  // namespace
 
 int main()
@@ -728,6 +980,8 @@ int main()
   TestUtf8AndEscapeStreams();
   TestCustomFontAndRenderErrors();
   TestTextStreamNumbers();
+  TestSizesAndStyles();
+  TestNativeFonts();
   if (g_failures == 0) {
     std::printf("test_textlib: ALL PASS\n");
     return 0;
