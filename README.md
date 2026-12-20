@@ -8,7 +8,8 @@
 
 - F103C8T6 只有 64KB Flash。实测加入 libstdc++ `std::ostream` 会拉入 `ostream-inst`/`wlocale`/`num_put<wchar_t>` 等，链接体积膨胀到约 191KB，超出 64KB。因此默认构建只包含轻量后端 **`LightTerminal`**：对象自身直接支持 `tty << "text" << 123`（由 `TextStream` 提供 `const char*`、`char`、各宽度十进制整数、`Write`/`Put`、`Failed`/`ClearError`），完全不依赖 `<iostream>` 和 libstdc++ iostream。`Terminal` 是 `LightTerminal` 的兼容别名。
 - 需要标准流生态（`std::ostream&`、`std::hex`/`std::setw`/`std::flush` 等操纵符）且 Flash 充足的目标/主机，可包含可选头 `include/xh_textlib_std.hpp` 并使用 **`StdTerminal`**：它真实继承 `std::ostream`，内部无缓冲 `StdStreamBuf` 的 `overflow/xsputn` 直接调用 `TerminalCore::Feed()`，不写 stdout。该后端只在开启 CMake 选项 `XH_TEXTLIB_ENABLE_STD_STREAM=ON` 时编译链接，默认 `OFF`；GCC libstdc++ 的 nano/minimal 等精简配置属于工具链选择，本库不绑定。
-- 400×300 三色双位平面是 30,000 字节，大于 F103C8T6 全部 20KB SRAM，无法整帧缓存。本库只保存字符栅格：默认内置 8×8 字体在 400×300 上为 **50 列 × 37 行 = 1850 单元**，每单元 32 位（21 位 Unicode + 前景/背景色 + 粗体/下划线）共 **7,400 字节**。渲染时 `Present()` 分两遍（Primary→Accent）逐行生成 50 字节行位图流式交给屏幕驱动，栈上仅需一行缓冲（上限 80 字节）。
+- 400×300 三色双位平面是 30,000 字节，大于 F103C8T6 全部 20KB SRAM，无法整帧缓存。本库只保存字符栅格：默认内置 8×8 字体 + `line_gap=1px`（行距 9px）在 400×300 上为 **50 列 × 33 行 = 1650 单元**（最大容量仍为 1850 单元），每单元 32 位（21 位 Unicode + 前景/背景色 + 粗体/下划线），对象内栅格数组仍为 7,400 字节。渲染时 `Present()` 分两遍（Primary→Accent）逐行生成 50 字节行位图流式交给屏幕驱动，栈上仅需一行缓冲（上限 80 字节）。
+- **行距**：`TerminalCore::Config::line_gap` 默认 `1` px，加在每行字形单元格之后；8×8 字体实际行距为 9px。下划线画在字形底行（y=7），下一行从 y=9 开始，中间 y=8 是背景色空白像素，解决首行下划线贴住/重叠第二行的问题。需要紧凑旧布局可显式设 `cfg.line_gap = 0`；自定义字体的行距 = `字形高度×scale + line_gap`，可用 `RowPitch()` 查询。
 
 ## 功能
 
@@ -59,7 +60,7 @@ static XH::EPD::v1::Driver_YMC400300_042EABMFGN_R display(cfg); // 见面板库
 static LightTerminal tty;                                      // 约 7.5KB，静态/全局
 
 display.Init();
-tty.Begin(&display);                 // 绑定输出目标，计算 50×37 栅格并清屏
+tty.Begin(&display);                 // 绑定输出目标，计算 50×33 栅格（默认行距 9px）并清屏
 
 tty << "\x1b[2J\x1b[H"
     << "\x1b[4mX-HiBer E-Paper\x1b[0m\r\n"
@@ -115,10 +116,11 @@ cfg.tab_width = 8;
 static Terminal cjk(cfg);   // 400×300 / 16×16 -> 25×18 格
 ```
 
-`Font` 支持字形宽高 1..16 像素、整数缩放 1..4；`cell_width = glyph_width*scale`。
+`Font` 支持字形宽高 1..16 像素、整数缩放 1..4；`cell_width = glyph_width*scale`；
+行距 `row_pitch = glyph_height*scale + Config::line_gap`（默认 `line_gap=1`）。  
 
 ```cpp
-const Font f1 = Font::Builtin8x8();   // 8×8，50×37 格（1850 字节上限内）
+const Font f1 = Font::Builtin8x8();   // 8×8，默认 50×33 格（line_gap=1px）
 const Font f2 = Font::Builtin8x8(2);  // 16×16，25×18 格
 ```
 
@@ -193,14 +195,14 @@ const Font f2 = Font::Builtin8x8(2);  // 16×16，25×18 格
 # 默认轻量后端（只链接 xh_textlib.cpp，不引入 std 后端源/iostream 符号）
 g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror ^
   -I../X-HiBer-OS/Interface/include -Iinclude ^
-  -DXH_TEXTLIB_VERSION_STRING=\"0.2.0\" ^
+  -DXH_TEXTLIB_VERSION_STRING=\"0.2.1\" ^
   src/xh_textlib.cpp tests/test_textlib.cpp -o test_textlib.exe
 ./test_textlib.exe   # test_textlib: ALL PASS
 
 # 可选真实 std::ostream 后端
 g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror ^
   -I../X-HiBer-OS/Interface/include -Iinclude ^
-  -DXH_TEXTLIB_VERSION_STRING=\"0.2.0\" -DXH_TEXTLIB_ENABLE_STD_STREAM=1 ^
+  -DXH_TEXTLIB_VERSION_STRING=\"0.2.1\" -DXH_TEXTLIB_ENABLE_STD_STREAM=1 ^
   src/xh_textlib.cpp src/xh_textlib_std.cpp tests/test_textlib_std.cpp -o test_textlib_std.exe
 ./test_textlib_std.exe   # test_textlib_std: ALL PASS
 ```

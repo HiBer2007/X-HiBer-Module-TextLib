@@ -15,7 +15,7 @@
 # -----------------------------------------------------------------------------
 cmake_minimum_required(VERSION 3.20)
 
-project(X-HiBer-Module-TextLib VERSION 0.2.0 LANGUAGES CXX)
+project(X-HiBer-Module-TextLib VERSION 0.2.1 LANGUAGES CXX)
 
 set(XH_TEXTLIB_LIB_TYPE "OBJECT" CACHE STRING "X-HiBer-Module-TextLib library type: OBJECT or STATIC")
 set_property(CACHE XH_TEXTLIB_LIB_TYPE PROPERTY STRINGS OBJECT STATIC)

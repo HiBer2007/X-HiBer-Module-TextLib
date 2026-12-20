@@ -343,7 +343,7 @@ void TestStdFailedAndClearError()
 
 void TestStdConfig()
 {
-  FakeSink narrow(32, 16); /* 4 列 x 2 行 */
+  FakeSink narrow(32, 18); /* 4 列 x 2 行（默认行距 9px） */
   TerminalCore::Config cfg;
   cfg.auto_wrap = false;
   cfg.tab_width = 4u;

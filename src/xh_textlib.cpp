@@ -233,7 +233,8 @@ XH_Status TerminalCore::Begin(BitmapSink *sink)
     return XH_STATUS_SIZE_ERR;
   }
   const uint32_t cols = sink->Width() / font_.CellWidth();
-  const uint32_t rows = sink->Height() / font_.CellHeight();
+  const uint32_t rows = sink->Height() /
+                        (static_cast<uint32_t>(font_.CellHeight()) + cfg_.line_gap);
   if ((cols == 0u) || (rows == 0u) || (cols > 0xFFFFu) || (rows > 0xFFFFu)) {
     return XH_STATUS_SIZE_ERR;
   }
@@ -1031,13 +1032,15 @@ void TerminalCore::RenderRow(BitmapLayer layer, uint16_t y, uint8_t *out) const
   const uint8_t gw = font_.GlyphWidth();
   const uint8_t gh = font_.GlyphHeight();
   const uint8_t scale = font_.Scale();
-  const uint16_t ry = static_cast<uint16_t>(y / ch);
-  const uint8_t gy = static_cast<uint8_t>(y % ch);
+  const uint16_t pitch = RowPitch();
+  const uint16_t ry = static_cast<uint16_t>(y / pitch);
+  const uint16_t gy = static_cast<uint16_t>(y % pitch);
+  const bool in_glyph = gy < static_cast<uint16_t>(ch);
   if (ry >= rows_) {
     return;
   }
-  const uint8_t src_row = static_cast<uint8_t>(gy / scale);
-  if (src_row >= gh) {
+  const uint8_t src_row = in_glyph ? static_cast<uint8_t>(gy / scale) : 0u;
+  if (in_glyph && (src_row >= gh)) {
     return;
   }
   for (uint16_t cx = 0; cx < cols_; ++cx) {
@@ -1048,7 +1051,10 @@ void TerminalCore::RenderRow(BitmapLayer layer, uint16_t y, uint8_t *out) const
     const bool bold = (cell & kBoldBit) != 0u;
     const bool underline = (cell & kUnderlineBit) != 0u;
     const Glyph *glyph = font_.Find(cp);
-    const uint16_t bits = (glyph != nullptr && glyph->rows != nullptr) ? glyph->rows[src_row] : 0u;
+      const uint16_t bits =
+          (in_glyph && (glyph != nullptr) && (glyph->rows != nullptr))
+              ? glyph->rows[src_row]
+              : 0u;
     for (uint8_t px = 0; px < cw; ++px) {
       const uint32_t x = static_cast<uint32_t>(cx) * cw + px;
       if (x >= pixel_width_) {
@@ -1058,15 +1064,15 @@ void TerminalCore::RenderRow(BitmapLayer layer, uint16_t y, uint8_t *out) const
       if (src_col >= gw) {
         continue;
       }
-      bool on = ((bits >> (15u - src_col)) & 1u) != 0u;
-      if (bold && (src_col > 0u)) {
+      bool on = in_glyph && (((bits >> (15u - src_col)) & 1u) != 0u);
+      if (in_glyph && bold && (src_col > 0u)) {
         on = on || (((bits >> (16u - src_col)) & 1u) != 0u);
       }
-      if (underline && (gy == static_cast<uint8_t>(ch - 1u))) {
+      if (in_glyph && underline && (gy == static_cast<uint16_t>(ch) - 1u)) {
         on = true;
       }
-      if (cursor_visible_ && (ry == cursor_row_) && (cx == cursor_col_) &&
-          (gy == static_cast<uint8_t>(ch - 1u))) {
+      if (in_glyph && cursor_visible_ && (ry == cursor_row_) && (cx == cursor_col_) &&
+          (gy == static_cast<uint16_t>(ch) - 1u)) {
         on = true;
       }
       const TextColor pix = on ? fg : bg;

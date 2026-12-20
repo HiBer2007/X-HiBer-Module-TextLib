@@ -186,7 +186,9 @@ void TestBegin()
   Terminal tty;
   CHECK(tty.Begin(nullptr) == XH_STATUS_PTR_NULL);
   CHECK(tty.Begin(&sink) == XH_STATUS_OK);
-  CHECK(tty.Columns() == 50u && tty.Rows() == 37u);
+  /* 默认行距 = 8px 字形单元格 + 1px line_gap = 9px；400x300 → 50x33。 */
+  CHECK(tty.Columns() == 50u && tty.Rows() == 33u);
+  CHECK(tty.RowPitch() == 9u);
   CHECK(tty.CursorColumn() == 0u && tty.CursorRow() == 0u);
   CHECK(tty.Sink() == &sink);
   CHECK(tty.FontRef().CellWidth() == 8u);
@@ -312,6 +314,19 @@ void TestColorsAndAttributes()
     CHECK(!sink.Pixel(BitmapLayer::Primary, x, 6u));
   }
 
+  /* 默认 line_gap=1px：首行下划线仍在字形底行 y=7，y=8 为空白间隔，
+     第二行字形从 y=9 开始，因此下划线不会贴住/混入第二行。 */
+  CHECK(tty.Begin(&sink) == XH_STATUS_OK);
+  tty << "\x1b[4mTOP\x1b[0m\r\nNEXT";
+  CHECK(tty.RowPitch() == 9u);
+  CHECK(tty.CodepointAt(0, 1) == 'N');
+  CHECK(tty.Present(false) == XH_STATUS_OK);
+  for (uint32_t x = 0; x < 24u; ++x) {
+    CHECK(sink.Pixel(BitmapLayer::Primary, x, 7u));  /* 下划线 */
+    CHECK(!sink.Pixel(BitmapLayer::Primary, x, 8u)); /* 行间空白像素 */
+  }
+  CHECK(sink.Pixel(BitmapLayer::Primary, 0u, 9u));   /* 第二行 'N' 顶行左竖 */
+
   /* 粗体：'!' 的亮列向右扩一列 */
   CHECK(tty.Begin(&sink) == XH_STATUS_OK);
   tty << "\x1b[1m!";
@@ -330,8 +345,8 @@ void TestColorsAndAttributes()
 
 void TestScrollAndControl()
 {
-  /* 32x16 → 4 列 x 2 行，便于测滚动 */
-  FakeSink sink(32, 16);
+  /* 32x18 → 4 列 x 2 行（默认行距 9px），便于测滚动 */
+  FakeSink sink(32, 18);
   Terminal tty;
   CHECK(tty.Begin(&sink) == XH_STATUS_OK);
   CHECK(tty.Columns() == 4u && tty.Rows() == 2u);
@@ -385,7 +400,7 @@ void TestScrollAndControl()
 
 void TestCsiAndErase()
 {
-  FakeSink sink(32, 16);
+  FakeSink sink(32, 18);
   Terminal tty;
   CHECK(tty.Begin(&sink) == XH_STATUS_OK);
   tty << "abcdefgh";
@@ -454,7 +469,7 @@ void TestCsiAndErase()
 
 void TestSgrParser()
 {
-  FakeSink sink(64, 32); /* 8 列 x 4 行，避免提前滚屏 */
+  FakeSink sink(64, 36); /* 8 列 x 4 行（行距 9px），避免提前滚屏 */
   Terminal tty;
   CHECK(tty.Begin(&sink) == XH_STATUS_OK);
   tty << "\x1b[31mA";
@@ -500,7 +515,7 @@ void TestSgrParser()
 
 void TestUtf8AndEscapeStreams()
 {
-  FakeSink sink(32, 16);
+  FakeSink sink(32, 18);
   Terminal tty;
   CHECK(tty.Begin(&sink) == XH_STATUS_OK);
   /* OSC 标题（BEL 结束）与字符集选择应被静默丢弃 */
@@ -576,7 +591,7 @@ void TestCustomFontAndRenderErrors()
       0x8000u, 0x8000u, 0x8000u, 0x8000u, 0x8000u, 0x8000u, 0x8000u, 0xFFFFu};
   static const Glyph glyphs[1] = {{0x4E2Du, chinese_rows}};
   const Font font(glyphs, 1, 16, 16, 1);
-  FakeSink sink(64, 32); /* 4 列 x 2 行 */
+  FakeSink sink(64, 36); /* 4 列 x 2 行（16px 字形 + 1px line_gap = 17px 行距） */
   Terminal::Config cfg;
   cfg.font = &font;
   cfg.cursor_visible = true;
@@ -614,7 +629,7 @@ void TestCustomFontAndRenderErrors()
 
 void TestTextStreamNumbers()
 {
-  FakeSink sink(256, 32); /* 32 列 x 4 行 */
+  FakeSink sink(256, 36); /* 32 列 x 4 行（行距 9px） */
   LightTerminal tty;
   CHECK(tty.Begin(&sink) == XH_STATUS_OK);
   tty << 0 << ' ' << -42 << ' ' << 4294967295u;

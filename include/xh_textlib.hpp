@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: LicenseRef-OIHS-1.3
  *
  * 设计目标（适配 STM32F103C8T6 + 400x300 三色电子纸）：
- *   - 只保存字符栅格（默认 50x37 个 32 位单元 ≈ 7.4 KB），不保存整屏 30 KB 双平面；
+ *   - 只保存字符栅格（默认 8x8、line_gap=1px 时 400x300 为 50x33 单元），不保存整屏 30 KB 双平面；
  *   - Present() 以两遍流式渲染输出 1-bit 双平面（Primary=黑墨，Accent=红/黄墨），
  *     硬件驱动逐行接收，SRAM 峰值仅一行 50 字节 + 行缓冲；
  *   - 正常路径无动态分配、无异常、无 RTTI；
@@ -36,7 +36,7 @@
 #include <cstdint>
 
 #ifndef XH_TEXTLIB_VERSION_STRING
-#define XH_TEXTLIB_VERSION_STRING "0.2.0"
+#define XH_TEXTLIB_VERSION_STRING "0.2.1"
 #endif
 #ifndef XH_TEXT_MAX_CELLS
 #define XH_TEXT_MAX_CELLS 1850u
@@ -170,6 +170,8 @@ class TerminalCore {
     bool cursor_visible = false;
     bool auto_wrap = true;
     uint8_t tab_width = 8;
+    /** 每行字符单元之后保留的垂直间隙像素；默认 1px，避免下划线/字底贴住下一行。 */
+    uint8_t line_gap = 1;
   };
 
   TerminalCore();
@@ -192,6 +194,11 @@ class TerminalCore {
 
   uint16_t Columns() const { return cols_; }
   uint16_t Rows() const { return rows_; }
+  /** 当前行距（像素）= 字形单元格高度 + Config::line_gap。 */
+  uint16_t RowPitch() const
+  {
+    return static_cast<uint16_t>(font_.CellHeight()) + cfg_.line_gap;
+  }
   uint16_t CursorColumn() const { return cursor_col_; }
   uint16_t CursorRow() const { return cursor_row_; }
   TextColor Foreground() const { return fg_; }
