@@ -1,6 +1,8 @@
 /**
  * @file    xh_textlib.cpp
  * @brief   X-HiBer-Module-TextLib 实现：字库、UTF-8/TTY 解析、字符栅格、流式渲染。
+ *
+ * SPDX-License-Identifier: LicenseRef-OIHS-1.3
  */
 #include "xh_textlib.hpp"
 
@@ -168,12 +170,12 @@ TextStream &TextStream::operator<<(long long value) { return WriteSigned(*this, 
 TextStream &TextStream::operator<<(unsigned long long value) { return WriteUnsigned(*this, value); }
 
 /* ------------------------------------------------------------------------- */
-/* Terminal: lifecycle/state                                                 */
+/* TerminalCore: lifecycle/state                                             */
 /* ------------------------------------------------------------------------- */
 
-Terminal::Terminal() : Terminal(Config{}) {}
+TerminalCore::TerminalCore() : TerminalCore(Config{}) {}
 
-Terminal::Terminal(const Config &cfg)
+TerminalCore::TerminalCore(const Config &cfg)
     : cfg_(cfg),
       font_(cfg.font != nullptr ? *cfg.font : Font::Builtin8x8(1u)),
       fg_(cfg.foreground),
@@ -181,8 +183,7 @@ Terminal::Terminal(const Config &cfg)
       default_fg_(cfg.foreground),
       default_bg_(cfg.background),
       cursor_visible_(cfg.cursor_visible),
-      auto_wrap_(cfg.auto_wrap),
-      out_(this)
+      auto_wrap_(cfg.auto_wrap)
 {
   if (cfg_.tab_width == 0u) {
     cfg_.tab_width = 8u;
@@ -190,9 +191,9 @@ Terminal::Terminal(const Config &cfg)
   Reset();
 }
 
-Terminal::~Terminal() = default;
+TerminalCore::~TerminalCore() = default;
 
-void Terminal::Reset()
+void TerminalCore::Reset()
 {
   fg_ = default_fg_;
   bg_ = default_bg_;
@@ -220,7 +221,7 @@ void Terminal::Reset()
   }
 }
 
-XH_Status Terminal::Begin(BitmapSink *sink)
+XH_Status TerminalCore::Begin(BitmapSink *sink)
 {
   if (sink == nullptr) {
     return XH_STATUS_PTR_NULL;
@@ -251,7 +252,7 @@ XH_Status Terminal::Begin(BitmapSink *sink)
   return XH_STATUS_OK;
 }
 
-uint32_t Terminal::Pack(uint32_t cp, TextColor fg, TextColor bg, bool bold,
+uint32_t TerminalCore::Pack(uint32_t cp, TextColor fg, TextColor bg, bool bold,
                         bool underline)
 {
   return (cp & kCodepointMask) | (static_cast<uint32_t>(ColorBits(fg)) << kFgShift) |
@@ -259,12 +260,12 @@ uint32_t Terminal::Pack(uint32_t cp, TextColor fg, TextColor bg, bool bold,
          (bold ? kBoldBit : 0u) | (underline ? kUnderlineBit : 0u);
 }
 
-uint32_t Terminal::BlankCell() const
+uint32_t TerminalCore::BlankCell() const
 {
   return Pack(static_cast<uint32_t>(' '), default_fg_, bg_, false, false);
 }
 
-void Terminal::ClearScreen()
+void TerminalCore::ClearScreen()
 {
   const uint32_t total = static_cast<uint32_t>(cols_) * rows_;
   for (uint32_t i = 0; i < total && i < XH_TEXT_MAX_CELLS; ++i) {
@@ -276,7 +277,7 @@ void Terminal::ClearScreen()
   dirty_ = true;
 }
 
-uint16_t Terminal::Param(uint16_t index, uint16_t fallback) const
+uint16_t TerminalCore::Param(uint16_t index, uint16_t fallback) const
 {
   if (index >= param_count_ || index >= 16u) {
     return fallback;
@@ -284,7 +285,7 @@ uint16_t Terminal::Param(uint16_t index, uint16_t fallback) const
   return params_[index];
 }
 
-uint32_t Terminal::CodepointAt(uint16_t col, uint16_t row) const
+uint32_t TerminalCore::CodepointAt(uint16_t col, uint16_t row) const
 {
   if ((col >= cols_) || (row >= rows_)) {
     return static_cast<uint32_t>(' ');
@@ -292,7 +293,7 @@ uint32_t Terminal::CodepointAt(uint16_t col, uint16_t row) const
   return cells_[static_cast<uint32_t>(row) * cols_ + col] & kCodepointMask;
 }
 
-TextColor Terminal::CellForeground(uint16_t col, uint16_t row) const
+TextColor TerminalCore::CellForeground(uint16_t col, uint16_t row) const
 {
   if ((col >= cols_) || (row >= rows_)) {
     return default_fg_;
@@ -301,7 +302,7 @@ TextColor Terminal::CellForeground(uint16_t col, uint16_t row) const
   return static_cast<TextColor>((cell >> kFgShift) & 0x03u);
 }
 
-TextColor Terminal::CellBackground(uint16_t col, uint16_t row) const
+TextColor TerminalCore::CellBackground(uint16_t col, uint16_t row) const
 {
   if ((col >= cols_) || (row >= rows_)) {
     return default_bg_;
@@ -310,7 +311,7 @@ TextColor Terminal::CellBackground(uint16_t col, uint16_t row) const
   return static_cast<TextColor>((cell >> kBgShift) & 0x03u);
 }
 
-void Terminal::ClampCursor()
+void TerminalCore::ClampCursor()
 {
   if (cols_ == 0u || rows_ == 0u) {
     cursor_col_ = 0;
@@ -326,10 +327,10 @@ void Terminal::ClampCursor()
 }
 
 /* ------------------------------------------------------------------------- */
-/* Terminal: editing/scrolling                                               */
+/* TerminalCore: editing/scrolling                                               */
 /* ------------------------------------------------------------------------- */
 
-void Terminal::EraseCells(uint32_t start, uint32_t count)
+void TerminalCore::EraseCells(uint32_t start, uint32_t count)
 {
   const uint32_t total = static_cast<uint32_t>(cols_) * rows_;
   if ((start >= total) || (count == 0u) || (total == 0u)) {
@@ -348,7 +349,7 @@ void Terminal::EraseCells(uint32_t start, uint32_t count)
   dirty_ = true;
 }
 
-void Terminal::ScrollUp()
+void TerminalCore::ScrollUp()
 {
   if ((cols_ == 0u) || (rows_ < 2u)) {
     return;
@@ -366,7 +367,7 @@ void Terminal::ScrollUp()
   dirty_ = true;
 }
 
-void Terminal::ScrollDown()
+void TerminalCore::ScrollDown()
 {
   if ((cols_ == 0u) || (rows_ < 2u)) {
     return;
@@ -384,7 +385,7 @@ void Terminal::ScrollDown()
   dirty_ = true;
 }
 
-void Terminal::Index()
+void TerminalCore::Index()
 {
   if ((cols_ == 0u) || (rows_ == 0u)) {
     return;
@@ -396,7 +397,7 @@ void Terminal::Index()
   }
 }
 
-void Terminal::PutCodepoint(uint32_t cp)
+void TerminalCore::PutCodepoint(uint32_t cp)
 {
   if ((cols_ == 0u) || (rows_ == 0u) || (cp > kMaxCodepoint)) {
     return;
@@ -419,10 +420,10 @@ void Terminal::PutCodepoint(uint32_t cp)
 }
 
 /* ------------------------------------------------------------------------- */
-/* Terminal: input/parser                                                    */
+/* TerminalCore: input/parser                                                    */
 /* ------------------------------------------------------------------------- */
 
-XH_Status Terminal::Feed(const uint8_t *data, uint32_t len)
+XH_Status TerminalCore::Feed(const uint8_t *data, uint32_t len)
 {
   if ((data == nullptr) && (len != 0u)) {
     return XH_STATUS_PTR_NULL;
@@ -436,7 +437,7 @@ XH_Status Terminal::Feed(const uint8_t *data, uint32_t len)
   return XH_STATUS_OK;
 }
 
-void Terminal::ProcessByte(uint8_t byte)
+void TerminalCore::ProcessByte(uint8_t byte)
 {
   switch (parse_state_) {
     case ParseState::Ground:
@@ -481,7 +482,7 @@ void Terminal::ProcessByte(uint8_t byte)
   }
 }
 
-void Terminal::OscByte(uint8_t byte)
+void TerminalCore::OscByte(uint8_t byte)
 {
   if (byte == 0x07u || byte == 0x9Cu) {
     parse_state_ = ParseState::Ground;
@@ -490,7 +491,7 @@ void Terminal::OscByte(uint8_t byte)
   }
 }
 
-void Terminal::OnCodepoint(uint32_t cp)
+void TerminalCore::OnCodepoint(uint32_t cp)
 {
   if ((cp > kMaxCodepoint) || (cp >= 0xD800u && cp <= 0xDFFFu) ||
       (cp >= 0x80u && cp <= 0x9Fu)) {
@@ -502,7 +503,7 @@ void Terminal::OnCodepoint(uint32_t cp)
   PutCodepoint(cp);
 }
 
-void Terminal::GroundByte(uint8_t byte)
+void TerminalCore::GroundByte(uint8_t byte)
 {
   if (utf8_remaining_ > 0u) {
     if ((byte >= 0x80u) && (byte <= 0xBFu)) {
@@ -561,7 +562,7 @@ void Terminal::GroundByte(uint8_t byte)
   OnCodepoint(kReplacement);
 }
 
-void Terminal::Control(uint8_t byte)
+void TerminalCore::Control(uint8_t byte)
 {
   switch (byte) {
     case 0x08u: /* BS */
@@ -602,7 +603,7 @@ void Terminal::Control(uint8_t byte)
   }
 }
 
-void Terminal::EscapeDispatch(uint8_t byte)
+void TerminalCore::EscapeDispatch(uint8_t byte)
 {
   switch (byte) {
     case static_cast<uint8_t>('['):
@@ -674,7 +675,7 @@ void Terminal::EscapeDispatch(uint8_t byte)
   }
 }
 
-void Terminal::CsiEnter()
+void TerminalCore::CsiEnter()
 {
   parse_state_ = ParseState::CsiParam;
   param_count_ = 0;
@@ -685,7 +686,7 @@ void Terminal::CsiEnter()
   std::memset(params_, 0, sizeof(params_));
 }
 
-void Terminal::CsiByte(uint8_t byte)
+void TerminalCore::CsiByte(uint8_t byte)
 {
   if ((byte >= static_cast<uint8_t>('0')) && (byte <= static_cast<uint8_t>('9'))) {
     const uint32_t value = static_cast<uint32_t>(current_param_) * 10u +
@@ -730,7 +731,7 @@ void Terminal::CsiByte(uint8_t byte)
   }
 }
 
-TextColor Terminal::RgbToColor(uint8_t r, uint8_t g, uint8_t b)
+TextColor TerminalCore::RgbToColor(uint8_t r, uint8_t g, uint8_t b)
 {
   if ((r < 64u) && (g < 64u) && (b < 64u)) {
     return TextColor::Black;
@@ -744,7 +745,7 @@ TextColor Terminal::RgbToColor(uint8_t r, uint8_t g, uint8_t b)
   return (luma > 170u) ? TextColor::White : TextColor::Black;
 }
 
-TextColor Terminal::Ansi256ToColor(uint16_t index)
+TextColor TerminalCore::Ansi256ToColor(uint16_t index)
 {
   static const TextColor basic[16] = {
       TextColor::Black,  TextColor::Accent, TextColor::Black, TextColor::Accent,
@@ -768,7 +769,7 @@ TextColor Terminal::Ansi256ToColor(uint16_t index)
   return RgbToColor(gray, gray, gray);
 }
 
-void Terminal::MapSgrColor(uint8_t code, bool bright, bool background)
+void TerminalCore::MapSgrColor(uint8_t code, bool bright, bool background)
 {
   (void)bright;
   TextColor color = TextColor::Black;
@@ -805,7 +806,7 @@ void Terminal::MapSgrColor(uint8_t code, bool bright, bool background)
   }
 }
 
-void Terminal::Sgr()
+void TerminalCore::Sgr()
 {
   if (param_count_ == 0u) {
     fg_ = default_fg_;
@@ -868,7 +869,7 @@ void Terminal::Sgr()
   }
 }
 
-void Terminal::CsiDispatch(uint8_t final_byte)
+void TerminalCore::CsiDispatch(uint8_t final_byte)
 {
   if ((cols_ == 0u) || (rows_ == 0u)) {
     return;
@@ -1015,10 +1016,10 @@ void Terminal::CsiDispatch(uint8_t final_byte)
 }
 
 /* ------------------------------------------------------------------------- */
-/* Terminal: rendering                                                       */
+/* TerminalCore: rendering                                                       */
 /* ------------------------------------------------------------------------- */
 
-void Terminal::RenderRow(BitmapLayer layer, uint16_t y, uint8_t *out) const
+void TerminalCore::RenderRow(BitmapLayer layer, uint16_t y, uint8_t *out) const
 {
   const uint32_t row_bytes = (static_cast<uint32_t>(pixel_width_) + 7u) / 8u;
   std::memset(out, 0, row_bytes);
@@ -1078,7 +1079,7 @@ void Terminal::RenderRow(BitmapLayer layer, uint16_t y, uint8_t *out) const
   }
 }
 
-XH_Status Terminal::Present(bool refresh)
+XH_Status TerminalCore::Present(bool refresh)
 {
   if ((sink_ == nullptr) || !font_.Valid() || (cols_ == 0u) || (rows_ == 0u)) {
     return XH_STATUS_STATE_ERR;

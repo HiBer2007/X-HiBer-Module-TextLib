@@ -1,22 +1,26 @@
 /**
  * @file    xh_textlib.hpp
- * @brief   X-HiBer-Module-TextLib：位图字库 + UTF-8 + TTY/ANSI 转义 + 文本流输出。
+ * @brief   X-HiBer-Module-TextLib：位图字库 + UTF-8 + TTY/ANSI 转义 + 轻量文本流。
+ *
+ * SPDX-License-Identifier: LicenseRef-OIHS-1.3
  *
  * 设计目标（适配 STM32F103C8T6 + 400x300 三色电子纸）：
  *   - 只保存字符栅格（默认 50x37 个 32 位单元 ≈ 7.4 KB），不保存整屏 30 KB 双平面；
  *   - Present() 以两遍流式渲染输出 1-bit 双平面（Primary=黑墨，Accent=红/黄墨），
  *     硬件驱动逐行接收，SRAM 峰值仅一行 50 字节 + 行缓冲；
  *   - 正常路径无动态分配、无异常、无 RTTI；
- *   - 自带轻量 TextStream（out() <<）而不是 std::ostream：F103C8 仅 64KB Flash，
- *     libstdc++ iostream/locale 会带入 >150KB；如目标 Flash 充足可另加 std 适配头。
+ *   - 默认后端 LightTerminal 对象本身即可直接 <<，基于轻量 TextStream（不依赖
+ *     <iostream>/libstdc++）：F103C8 仅 64KB Flash，libstdc++ iostream/locale 会带入
+ *     >150KB。Flash 充足的目标可选真实 std::ostream 后端 StdTerminal
+ *     （include/xh_textlib_std.hpp + 开启 XH_TEXTLIB_ENABLE_STD_STREAM）。
  *   - 字库可替换：内置公有领域 8x8 ASCII 字体，支持 1..4 倍整数缩放；
  *     其它 Unicode/汉字点阵由调用方提供 Glyph 表。
  *
- * 典型用法：
+ * 典型用法（默认轻量后端）：
  * @code
- *   static XH::TEXT::v1::Terminal tty;          // 7.5KB，建议 static/全局
+ *   static XH::TEXT::v1::LightTerminal tty;     // 约 7.5KB，建议 static/全局
  *   tty.Begin(&display);                        // 硬件屏幕作为输出目标（BitmapSink）
- *   tty.out() << "\x1b[2J\x1b[H\x1b[31mRED\x1b[0m\r\nHello";
+ *   tty << "\x1b[2J\x1b[H\x1b[31mRED\x1b[0m\r\nHello " << 123;
  *   tty.Present(true);                          // 流式渲染 + 通知屏幕刷新
  * @endcode
  *
@@ -32,7 +36,7 @@
 #include <cstdint>
 
 #ifndef XH_TEXTLIB_VERSION_STRING
-#define XH_TEXTLIB_VERSION_STRING "0.1.0"
+#define XH_TEXTLIB_VERSION_STRING "0.2.0"
 #endif
 #ifndef XH_TEXT_MAX_CELLS
 #define XH_TEXT_MAX_CELLS 1850u
@@ -97,7 +101,7 @@ class Font {
 /**
  * @brief 文本渲染输出目标接口。
  *
- * Terminal::Present() 的调用顺序固定：
+ * TerminalCore::Present() 的调用顺序固定：
  *   BeginLayer(Primary) → WriteRow(y, ...) × Height → EndLayer(Primary)
  *   BeginLayer(Accent)  → WriteRow(y, ...) × Height → EndLayer(Accent)
  *   Commit(refresh)
@@ -116,16 +120,18 @@ class BitmapSink {
   virtual XH_Status Commit(bool refresh) = 0;
 };
 
-class Terminal;
+class TerminalCore;
 
 /**
- * @brief 轻量同步文本流：out() << "text" / 字符 / 十进制整数，不依赖 libstdc++ iostream。
- *        成功写入返回自身，错误置 Failed()（不抛异常）；格式与 TTY 解析由 Terminal 完成。
+ * @brief 轻量同步文本流：<< "text" / 字符 / 十进制整数，不依赖 libstdc++ iostream。
+ *        成功写入返回自身，错误置 Failed()（不抛异常）；格式与 TTY 解析由 TerminalCore 完成。
+ * @note  只持有 TerminalCore*，不拥有任何终端状态；自己的错误标志独立于终端栅格。
+ *        LightTerminal 同时继承 TerminalCore 与 TextStream，因此对象本身可直接 <<。
  */
 class TextStream {
  public:
   TextStream() = delete;
-  explicit TextStream(Terminal *owner) : owner_(owner) {}
+  explicit TextStream(TerminalCore *owner) : owner_(owner) {}
   TextStream(const TextStream &) = delete;
   TextStream &operator=(const TextStream &) = delete;
 
@@ -146,18 +152,19 @@ class TextStream {
 
  private:
   TextStream &Fail();
-  Terminal *owner_ = nullptr;
+  TerminalCore *owner_ = nullptr;
   bool failed_ = false;
 };
 
 /**
- * @brief 字符终端：接收 UTF-8/TTY 字节流并维护字符栅格，可渲染到任意 BitmapSink。
- * @note  非线程安全；多个任务写入同一 Terminal 时由调用方加锁。
+ * @brief 字符终端核心：接收 UTF-8/TTY 字节流并维护字符栅格，可渲染到任意 BitmapSink。
+ *        不含任何流对象；轻量/标准流后端只在其上增加输入接口。
+ * @note  非线程安全；多个任务写入同一终端时由调用方加锁。
  */
-class Terminal {
+class TerminalCore {
  public:
   struct Config {
-    const Font *font = nullptr;      /**< nullptr 用内置 8x8；对象生命周期需覆盖 Terminal */
+    const Font *font = nullptr;      /**< nullptr 用内置 8x8；对象生命周期需覆盖终端对象 */
     TextColor foreground = TextColor::Black;
     TextColor background = TextColor::White;
     bool cursor_visible = false;
@@ -165,16 +172,14 @@ class Terminal {
     uint8_t tab_width = 8;
   };
 
-  Terminal();
-  explicit Terminal(const Config &cfg);
-  ~Terminal();
-  Terminal(const Terminal &) = delete;
-  Terminal &operator=(const Terminal &) = delete;
+  TerminalCore();
+  explicit TerminalCore(const Config &cfg);
+  ~TerminalCore();
+  TerminalCore(const TerminalCore &) = delete;
+  TerminalCore &operator=(const TerminalCore &) = delete;
 
   /** @brief 绑定输出目标并按其像素尺寸计算行列栅格；同时复位终端状态。 */
   XH_Status Begin(BitmapSink *sink);
-  /** @brief 轻量文本流入口（out() <<）；'\n' 只换行不回车，TTY 惯例由发送方用 "\r\n"。 */
-  TextStream &out() { return out_; }
   /** @brief 直接喂原始字节（UTF-8 + TTY 转义）。 */
   XH_Status Feed(const uint8_t *data, uint32_t len);
   /** @brief 把当前栅格渲染到绑定目标；refresh=true 时提交后请求屏幕刷新。 */
@@ -277,9 +282,28 @@ class Terminal {
   uint32_t utf8_cp_ = 0;
   uint32_t utf8_min_ = 0;
   uint8_t utf8_remaining_ = 0;
-
-  TextStream out_;
 };
+
+/**
+ * @brief 默认轻量终端：对象本身就是可写的文本流（TerminalCore + TextStream）。
+ *
+ * 支持 `tty << "text" << 123 << '\r'`、`tty.Write(...)`、`tty.Put(...)`、
+ * `tty.Failed()`、`tty.ClearError()`，以及 TerminalCore 的全部方法（Begin/Present/...）。
+ * `operator<<` 来自 TextStream，返回 `TextStream&`，不依赖 <iostream>/libstdc++。
+ * @note 无动态分配；对象约 7.5KB，建议 static/全局，勿放任务栈。
+ */
+class LightTerminal : public TerminalCore, public TextStream {
+ public:
+  LightTerminal() : TerminalCore(), TextStream(static_cast<TerminalCore *>(this)) {}
+  explicit LightTerminal(const Config &cfg)
+      : TerminalCore(cfg), TextStream(static_cast<TerminalCore *>(this)) {}
+  ~LightTerminal() = default;
+  LightTerminal(const LightTerminal &) = delete;
+  LightTerminal &operator=(const LightTerminal &) = delete;
+};
+
+/** @brief 兼容旧名字：默认轻量后端。真实 std::ostream 后端见 xh_textlib_std.hpp。 */
+using Terminal = LightTerminal;
 
 }  // namespace v1
 }  // namespace TEXT
