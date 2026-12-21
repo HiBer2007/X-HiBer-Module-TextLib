@@ -175,7 +175,7 @@ g++ -std=c++17 -O2 tools/xhfontpack.cpp -o xhfontpack
 - 本工程默认在 CMake 用 `XH_FONTPACK_HOST_CXX` 指定的主机编译器构建静态工具，custom command 直接依赖
   `App/app_epd_demo.cpp` 与 pack；最终 ELF 里只有 `MakeDemoFont24Subset()`（拉丁24px，51字符的预生成 C++ 源码）
   与 `MakeZhDemoFont()`（中文16px，自动裁剪40字形），没有任何完整字库符号。
-- 实测最终固件（拉丁24px51字符 + 中文16px40字符两页，含字形表排序检测与二分查找）：**46,124 B / 64 KB（70.38%）**；
+- 实测最终固件（拉丁24px51字符 + 中文16px40字符两页，含字形表排序检测与二分查找）：**46,164 B / 64 KB（70.44%）**；
   若把中文页去掉则为此前拉丁单页 **43,420 B（66.25%）**；五档拉丁全链接（关闭中文页）为 **64,876 B（98.99%）**。
   仓库内 `src/fonts/OFL-Terminus.txt` 与 `fonts/OFL-Unifont-1.1.txt` / `LICENSE-Unifont.txt` 保留字体版权与许可。
 
