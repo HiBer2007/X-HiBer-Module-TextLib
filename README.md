@@ -141,7 +141,7 @@ const Font f24 = Font::BuiltinMono24(); // 只引用 24px 静态库成员
 - **只链接用到的字号**：五档字库各自是独立的 `.cpp`→静态库成员 `libxhiber_textlib_fonts.a(xh_font_monoNN.cpp.obj)`。
   `Font::BuiltinMono24()` 只引用 24px 成员；未引用的 12/16/20/32px 不会被链接器抽取。即使核心库为 `OBJECT`，
   字库也单独保持 `STATIC`。通用 `Font::BuiltinMono(px)` 在独立分派成员中，只有调用它才会把五档全部拉入。
-  本工程五档全样式巡览构建（关闭中文页）为 **64,876 B（98.99%）**；只保留拉丁24px演示的 51 个字符时为
+  本工程五档全样式巡览构建（关闭中文页与QR页）为 **64,916 B（99.05%）**；只保留拉丁24px演示的 51 个字符时为
   **43,420 B（66.25%）**；再加入自动裁剪的中文16px页（40 字形）后最终为 **45,836 B（69.94%）**。
   `arm-none-eabi-nm` 中只有 `MakeDemoFont24Subset()` 与 `MakeZhDemoFont()`、没有任何 `BuiltinMono` 符号。
   需要五档巡览时定义 `XH_EPD_SHOWCASE_ALL_FONTS=1`。
@@ -175,8 +175,9 @@ g++ -std=c++17 -O2 tools/xhfontpack.cpp -o xhfontpack
 - 本工程默认在 CMake 用 `XH_FONTPACK_HOST_CXX` 指定的主机编译器构建静态工具，custom command 直接依赖
   `App/app_epd_demo.cpp` 与 pack；最终 ELF 里只有 `MakeDemoFont24Subset()`（拉丁24px，51字符的预生成 C++ 源码）
   与 `MakeZhDemoFont()`（中文16px，自动裁剪40字形），没有任何完整字库符号。
-- 实测最终固件（拉丁24px51字符 + 中文16px40字符两页，含字形表排序检测与二分查找）：**46,164 B / 64 KB（70.44%）**；
-  若把中文页去掉则为此前拉丁单页 **43,420 B（66.25%）**；五档拉丁全链接（关闭中文页）为 **64,876 B（98.99%）**。
+- 仅拉丁24px51字符 + 中文16px40字符两页（含排序检测与二分查找）实测 **46,164 B / 64 KB（70.44%）**；
+  主工程再加入 YMC 0.2.0 图片 API 与 287×287 QR 常量页（+10,332B 数据及渲染代码）后最终 **58,356 B / 64 KB（89.04%）**；
+  若把中文页与QR页去掉则为此前拉丁单页 **43,420 B（66.25%）**；五档拉丁全链接（关闭中文页与QR页）为 **64,916 B（99.05%）**。
   仓库内 `src/fonts/OFL-Terminus.txt` 与 `fonts/OFL-Unifont-1.1.txt` / `LICENSE-Unifont.txt` 保留字体版权与许可。
 
 ## `LightTerminal`（别名 `Terminal`）/ `TerminalCore` API
